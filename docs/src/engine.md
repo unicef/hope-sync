@@ -1,0 +1,90 @@
+# Engine
+
+```python
+from hope_sync import SyncEngine
+
+engine = SyncEngine(
+    client,                       # required
+    store,                        # optional; without it delta sync fetches everything
+    source="HOPE core",           # used in log messages
+    remote_errors=(RemoteError,), # client exceptions that abort the run with error_class
+    error_class=HopeSyncError,    # SyncError or a subclass
+)
+stats = engine.run(programs, delta=True, options={"office": office})
+```
+
+## Client
+
+Any object with this method:
+
+```python
+def get(self, path: str, params: dict[str, Any] | None = None) -> Iterable[dict[str, Any]]: ...
+```
+
+It must yield every record of `path` and follow pagination itself.
+
+## Store and delta sync
+
+A `SyncStore` remembers when each model was last synced successfully:
+
+```python
+class SyncStore(Protocol):
+    def last_sync(self, model: type[Model]) -> datetime | None: ...
+    def register_sync(self, model: type[Model]) -> None: ...
+```
+
+With `run(..., delta=True)`, if the endpoint has a `delta_param` and the store has a date, the request gets
+`{delta_param: delta_format(last_sync)}`. A run is registered only when it finished with no errors.
+
+The library ships `NullStore` (the default; remembers nothing) and `InMemoryStore` (for tests). Applications
+implement their own on top of their bookkeeping table.
+
+## Errors
+
+| Situation | Result |
+|---|---|
+| Client raises one of `remote_errors` | Error added to `stats["errors"]`, run aborted with `error_class`. |
+| Client raises anything else | Propagates unchanged. |
+| `SkipRecordError` while building or saving a record | Warning logged, record not counted. |
+| One of `record_errors` while building or saving a record | Transaction rolled back, error collected, next record processed. |
+| Any collected error at the end | `error_class` raised with all messages; deferred links, `post_sync` and registration skipped. |
+
+`record_errors` defaults to `DEFAULT_RECORD_ERRORS`: `DatabaseError`, `KeyError`, `AttributeError`, `ValueError`,
+`TypeError` and `ResolutionError`.
+
+## Stats
+
+```python
+{"errors": [], "add": 2, "upd": 5}
+```
+
+Pass `stats=` to `run()` to accumulate into an existing dict.
+
+## Locking
+
+The engine holds `lock(f"{lock_prefix}:{model_name}")` for the whole run. The default, `cache_lock`, uses
+`django.core.cache.cache.lock` when the backend provides it (django-redis does) and does not lock otherwise.
+Pass any `Callable[[str], ContextManager]` to use something else.
+
+## Ordering
+
+```python
+from hope_sync import Registry
+
+registry = Registry([offices, beneficiary_groups, programs])
+registry.ordered()                                           # all, dependencies first
+registry.ordered(["programs"], with_dependencies=True)       # programs and what it depends on
+engine.run_many(registry.ordered(["offices", "programs"]))   # stops at the first failing mapping
+```
+
+Mappings with no dependency between them keep registration order. A cycle raises `ValueError`.
+
+## Logging
+
+Messages go to the `hope_sync.engine` and `hope_sync.resolver` loggers. `log_to(stream)` temporarily sends a
+logger's output to a stream, e.g. a management command's `stdout`:
+
+```python
+with log_to(self.stdout):
+    engine.run_many(registry.ordered())
+```
