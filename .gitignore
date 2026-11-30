@@ -1,0 +1,15 @@
+~*
+.*
+dist
+build
+uv.lock
+src/hope_sync/version.py
+junit.xml
+coverage.xml
+
+!.github/
+!.pre-commit-config.yaml
+!.gitignore
+!.importlinter
+!tests/.coveragerc
+!docs/**/.pages
