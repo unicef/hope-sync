@@ -1,7 +1,7 @@
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any, Final, Literal, TextIO
+from typing import Any, Final, Literal, Protocol
 
 MESSAGES: Final[dict[str, str]] = {
     "RECORD_MISSING_REFERENCE_ID": "Skipping record due to missing '{remote_id}': {record}",
@@ -23,9 +23,15 @@ def format_msg(key: str, **kwargs: Any) -> str:
         raise ValueError(f"Log format error for key '{key}': missing placeholder {e}. Provided args: {kwargs}") from e
 
 
+class Writable(Protocol):
+    """Any text stream: a file, ``sys.stdout``, ``io.StringIO``, Django's ``OutputWrapper``..."""
+
+    def write(self, s: str, /) -> object: ...
+
+
 @contextmanager
 def log_to(
-    out: TextIO,
+    out: Writable,
     logger_name: str = "root",
     level: Literal[0, 10, 20, 30, 40, 50] = logging.INFO,
     log_format: str = "%(levelname)s %(message)s",
