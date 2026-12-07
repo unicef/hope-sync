@@ -1,45 +1,76 @@
-=============================
-HOPE Sync
-=============================
-
+# HOPE Sync
 
 [![Test](https://github.com/unicef/hope-sync/actions/workflows/test.yml/badge.svg)](https://github.com/unicef/hope-sync/actions/workflows/test.yml)
 [![Lint](https://github.com/unicef/hope-sync/actions/workflows/lint.yml/badge.svg)](https://github.com/unicef/hope-sync/actions/workflows/lint.yml)
-[![codecov](https://codecov.io/github/unicef/hope-sync/graph/badge.svg?token=FBUB7HML5S)](https://codecov.io/github/unicef/hope-sync)
 [![Documentation](https://github.com/unicef/hope-sync/actions/workflows/docs.yml/badge.svg)](https://unicef.github.io/hope-sync/)
-[![Pypi](https://badge.fury.io/py/unicef-hope-sync.svg)](https://badge.fury.io/py/unicef-hope-sync)
-[![Docker Pulls](https://img.shields.io/docker/pulls/unicef/hope-sync)](https://hub.docker.com/repository/docker/unicef/hope-sync/tags)
+[![Pypi](https://badge.fury.io/py/hope-sync.svg)](https://badge.fury.io/py/hope-sync)
 
-Simple django app to expose system infos like libraries version, database server.
+Sync records from a remote system (HOPE core, Aurora, or any REST API) into local Django models.
 
-Easy to extend to add custom checks.
+You describe each entity once, declaratively: which endpoint, which local model, which fields map to which,
+and how foreign keys are found. The engine does the rest: fetching, delta sync, locking, upserts,
+foreign-key and many-to-many resolution, error collection and stats.
 
-## Features
+The library knows nothing about the models it fills. Every model and field name comes from your mappings.
 
+## Install
 
-    - dump system informations
-    - admin integration
-    - API to add custom checks
-    - simple echo
-    - retrieve library version
+```bash
+pip install hope-sync
+```
 
+Requires Python 3.13+ and Django 5.2+. Adding `hope_sync` to `INSTALLED_APPS` is not needed.
 
-## Quickstart
+## Quick example
 
-Install hope_sync::
+```python
+from hope_sync import Endpoint, Field, ForeignKey, Registry, SyncEngine, SyncMapping, copy_fields
 
-    pip install hope_sync
+registry = Registry()
 
-put it in your `INSTALLED_APPS`::
+registry.register(SyncMapping(
+    name="offices",
+    model=Office,
+    endpoint=Endpoint("business-areas", params={"format": "json"}, delta_param="updated_at_after"),
+    reference_id="hope_id",                 # local field holding the remote "id"
+    fields=copy_fields("name", "code"),
+))
 
-    INSTALLED_APPS=[
-        ...
-        'hope_sync'
-    ]
+registry.register(SyncMapping(
+    name="programs",
+    model=Program,
+    endpoint=Endpoint("programs", params={"format": "json"}, delta_param="updated_at_after"),
+    reference_id="hope_id",
+    depends_on=("offices",),
+    fields={
+        **copy_fields("name", "status"),
+        "start_date": Field(required=True),
+        # remote "business_area_code" matched against Office.code; records with no match are skipped
+        "country_office": ForeignKey(Office, source="business_area_code", lookup="code"),
+    },
+    should_process=lambda record, options: record["status"] in ("ACTIVE", "DRAFT"),
+))
 
-add relevant entries in your url.conf::
+engine = SyncEngine(MyClient(), store=MySyncStore(), remote_errors=(MyApiError,))
+stats = engine.run_many(registry.ordered(), delta=True)
+# {"offices": {"errors": [], "add": 3, "upd": 10}, "programs": {...}}
+```
 
-    urlpatterns = (
-        ....
-        url(r'', include(hope_sync.urls)),
-    )
+`MyClient` is any object with `get(path, params) -> Iterable[dict]` that follows pagination itself.
+`MySyncStore` remembers when each model was last synced. See the [documentation](https://unicef.github.io/hope-sync/).
+
+## Development
+
+```bash
+uv sync
+uv run pytest
+uv run tox -e lint
+uv run tox -e mypy
+uv run tox -e docs
+```
+
+Tests use SQLite and the demo app in `tests/_demoapp`; no database server is needed.
+
+## License
+
+MIT

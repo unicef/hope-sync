@@ -5,17 +5,20 @@ include_external_packages = True
 
 
 [importlinter:contract:1]
-name = Models must not import Views or Forms
+name = Library layers
 type = layers
 containers =
     hope_sync
 layers =
-    views
-    forms
-    models
+    engine
+    registry
+    resolver
+    mapping
+    protocols
+    logs
+    types
+    exceptions
 exhaustive = false
 exhaustive_ignores =
     apps
-    migrations
     version
-    config

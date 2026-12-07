@@ -1,3 +1,7 @@
 nav:
   - Home: index.md
+  - Mappings: mappings.md
+  - Relations: relations.md
+  - Engine: engine.md
+  - API reference: api.md
   - Contributing: contributing.md
