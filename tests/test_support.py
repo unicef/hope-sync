@@ -3,6 +3,7 @@ import logging
 
 import pytest
 from demo.models import Nation
+from django.utils import timezone
 
 from hope_sync import InMemoryStore, NullStore, format_msg, log_to
 from hope_sync.protocols import Client, SyncStore
@@ -35,11 +36,12 @@ def test_log_to_redirects_and_restores():
 
 def test_stores():
     assert NullStore().last_sync(Nation) is None
-    NullStore().register_sync(Nation)
+    at = timezone.now()
+    NullStore().register_sync(Nation, at=at)
     store = InMemoryStore()
     assert store.last_sync(Nation) is None
-    store.register_sync(Nation)
-    assert store.last_sync(Nation) is not None
+    store.register_sync(Nation, at=at)
+    assert store.last_sync(Nation) == at
     assert isinstance(store, SyncStore)
 
 

@@ -8,7 +8,18 @@ from demo import mappings
 from demo.clients import FakeClient, FakeRemoteError
 from demo.models import Branch, Category, Nation, Node, Project
 
-from hope_sync import Endpoint, InMemoryStore, SkipRecordError, SyncEngine, SyncError, cache_lock
+from django.utils import timezone
+
+from hope_sync import (
+    Endpoint,
+    Field,
+    ForeignKey,
+    InMemoryStore,
+    SkipRecordError,
+    SyncEngine,
+    SyncError,
+    cache_lock,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -29,10 +40,10 @@ def nation(ref, iso, name=None):
 class TestUpsert:
     def test_create_then_update(self):
         client = FakeClient.single("nations", nation("n1", "AF"), nation("n2", "UA"))
-        assert engine(client).run(mappings.nations()) == {"errors": [], "add": 2, "upd": 0}
+        assert engine(client).run(mappings.nations()) == {"errors": [], "add": 2, "upd": 0, "skip": 0}
 
         client = FakeClient.single("nations", nation("n1", "AF", "Afghanistan"))
-        assert engine(client).run(mappings.nations()) == {"errors": [], "add": 0, "upd": 1}
+        assert engine(client).run(mappings.nations()) == {"errors": [], "add": 0, "upd": 1, "skip": 0}
         assert Nation.objects.get(remote_ref="n1").name == "Afghanistan"
 
     def test_all_pages_are_read(self):
@@ -40,9 +51,14 @@ class TestUpsert:
         assert engine(client).run(mappings.nations())["add"] == 3
 
     def test_running_stats_are_reused(self):
-        stats = {"errors": [], "add": 5, "upd": 1}
+        stats = {"errors": [], "add": 5, "upd": 1, "skip": 2}
         engine(FakeClient.single("nations", nation("n1", "AF"))).run(mappings.nations(), stats=stats)
-        assert stats == {"errors": [], "add": 6, "upd": 1}
+        assert stats == {"errors": [], "add": 6, "upd": 1, "skip": 2}
+
+    def test_running_stats_without_skip_key(self):
+        stats = {"errors": [], "add": 0, "upd": 0}
+        engine(FakeClient.single("nations", nation("n1", "AF"))).run(mappings.nations(), stats=stats)
+        assert stats == {"errors": [], "add": 1, "upd": 0, "skip": 0}
 
     def test_record_without_id_is_skipped(self, caplog):
         client = FakeClient.single("nations", {"iso_code2": "AF", "name": "A"}, nation("n2", "UA"))
@@ -85,11 +101,23 @@ class TestRelations:
         assert (p1.branch, p1.category.remote_ref, p1.budget) == (branch, "c1", 7)
         assert p2.category is None
 
-    def test_missing_parent_skips_record(self, branch, caplog):
+    def test_missing_related_row_fails_by_default(self, branch):
+        store = InMemoryStore()
+        client = FakeClient.single("projects", self.project(branch_code="NOPE"), self.project("p2"))
+        with pytest.raises(SyncError, match=r"Failed to sync DB record 'p1': branch: Branch not found"):
+            engine(client, store=store).run(mappings.projects())
+        assert Project.objects.filter(remote_ref="p2").exists()
+        assert store.last_sync(Project) is None
+
+    def test_missing_related_row_skipped_when_opted_in(self, branch, caplog):
+        fields = {
+            "title": Field("name", required=True),
+            "branch": ForeignKey(Branch, source="branch_code", lookup="short_code", on_missing="skip"),
+        }
         client = FakeClient.single("projects", self.project(branch_code="NOPE"), self.project("p2"))
         with caplog.at_level(logging.INFO, logger="hope_sync"):
-            stats = engine(client).run(mappings.projects())
-        assert stats == {"errors": [], "add": 1, "upd": 0}
+            stats = engine(client).run(mappings.projects(fields=fields))
+        assert stats == {"errors": [], "add": 1, "upd": 0, "skip": 1}
         assert "Skipped record 'p1': branch: Branch not found (short_code='NOPE')" in caplog.text
 
     def test_many_to_many(self):
@@ -215,10 +243,47 @@ class TestDelta:
 
     def test_endpoint_without_delta_param(self):
         store = InMemoryStore()
-        store.register_sync(Category)
+        store.register_sync(Category, at=timezone.now())
         client = FakeClient()
         engine(client, store=store).run(mappings.categories(), delta=True)
         assert client.calls == [("categories", {})]
+
+    def test_checkpoint_is_run_start(self):
+        """A remote change made while the run is in progress must be fetched again by the next delta sync."""
+        store = InMemoryStore()
+        fetched_at = []
+
+        class SlowClient(FakeClient):
+            def get(self, path, params=None):
+                fetched_at.append(timezone.now())
+                yield from super().get(path, params)
+
+        before = timezone.now()
+        engine(SlowClient.single("nations", nation("n1", "AF")), store=store).run(mappings.nations())
+        assert before <= store.last_sync(Nation) <= fetched_at[0]
+
+    def test_delta_params_built_under_lock(self):
+        """A run waiting on the lock uses the checkpoint written by the run that held it."""
+        store = InMemoryStore()
+        store.dates["demo.nation"] = datetime(2026, 3, 1, tzinfo=UTC)
+
+        @contextmanager
+        def lock(key):
+            store.dates["demo.nation"] = datetime(2026, 3, 9, tzinfo=UTC)  # the other run finished meanwhile
+            yield
+
+        client = FakeClient()
+        engine(client, store=store, lock=lock).run(mappings.nations(), delta=True)
+        assert client.calls == [("nations", {"format": "json", "updated_after": "2026-03-09"})]
+
+    def test_failed_run_keeps_previous_checkpoint(self):
+        store = InMemoryStore()
+        previous = datetime(2026, 3, 1, tzinfo=UTC)
+        store.dates["demo.project"] = previous
+        client = FakeClient.single("projects", {"id": "p1", "status": "x", "branch_code": "AF01"})  # no "name"
+        with pytest.raises(SyncError):
+            engine(client, store=store).run(mappings.projects())
+        assert store.last_sync(Project) == previous
 
     def test_custom_delta_format(self):
         store = InMemoryStore()
@@ -264,6 +329,9 @@ def test_run_many_in_order(caplog):
     )
     with caplog.at_level(logging.INFO):
         result = engine(client, source="HOPE core").run_many([mappings.nations(), mappings.branches()])
-    assert result == {"nations": {"errors": [], "add": 1, "upd": 0}, "branches": {"errors": [], "add": 1, "upd": 0}}
+    assert result == {
+        "nations": {"errors": [], "add": 1, "upd": 0, "skip": 0},
+        "branches": {"errors": [], "add": 1, "upd": 0, "skip": 0},
+    }
     assert "Start fetching 'nation' data from HOPE core..." in caplog.text
     assert Branch.objects.get().nations.count() == 1

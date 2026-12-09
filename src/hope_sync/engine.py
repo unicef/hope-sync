@@ -5,6 +5,7 @@ from typing import Any, Final
 
 from django.core.cache import cache
 from django.db import DatabaseError, transaction
+from django.utils import timezone
 
 from .exceptions import ResolutionError, SkipRecordError, SyncError
 from .logs import format_msg
@@ -106,8 +107,12 @@ class SyncEngine:
         registered. Otherwise deferred links are resolved, ``post_sync`` is called and the sync is
         registered in the store.
 
+        The checkpoint registered is the time the run started, taken under the lock before anything is
+        fetched, so a remote change made while the run is in progress is fetched again by the next delta
+        sync. The delta parameters are also built under the lock, from the latest checkpoint.
+
         Returns:
-            Counts of added and updated rows; ``errors`` is empty.
+            Counts of added, updated and skipped rows; ``errors`` is empty.
 
         """
         mapping.validate()
@@ -115,10 +120,12 @@ class SyncEngine:
         model_name = model._meta.model_name
         options = options or {}
         stats = stats if stats is not None else new_stats()
-        params = self.params(mapping, delta)
+        stats.setdefault("skip", 0)
         resolver = Resolver(mapping)
 
         with self.lock(f"{self.lock_prefix}:{model_name}"):
+            started = timezone.now()
+            params = self.params(mapping, delta)
             logger.info(format_msg("SYNC_START", entity=model_name, source=self.source))
             for record in self._fetch(mapping.endpoint.path, params, stats):
                 self._sync_record(mapping, record, resolver, options, stats)
@@ -128,7 +135,7 @@ class SyncEngine:
             resolver.resolve_deferred()
             if mapping.post_sync is not None:
                 mapping.post_sync(stats)
-            self.store.register_sync(model)
+            self.store.register_sync(model, at=started)
             logger.info(format_msg("SYNC_COMPLETE", entity=model_name, result=stats, errors_count=0))
         return stats
 
@@ -152,6 +159,7 @@ class SyncEngine:
                 if mapping.post_process is not None:
                     mapping.post_process(instance, created)
         except SkipRecordError as e:
+            stats["skip"] += 1
             logger.warning(format_msg("RECORD_SKIPPED", reference_id_val=reference, error=str(e)))
         except self.record_errors as e:
             error = format_msg("RECORD_SYNC_FAILURE", reference_id_val=reference, error=str(e))

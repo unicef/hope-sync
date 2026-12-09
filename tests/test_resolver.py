@@ -37,9 +37,14 @@ def test_fk_transform(branch):
 
 
 @pytest.mark.parametrize("record", [{"code": "NOPE"}, {"code": None}, {"code": ""}, {}])
-def test_fk_missing_skips_by_default(branch, record):
-    with pytest.raises(SkipRecordError, match="Branch not found"):
+def test_fk_missing_errors_by_default(branch, record):
+    with pytest.raises(ResolutionError, match="Branch not found"):
         resolver_for().resolve_fk("branch", fk(), record)
+
+
+def test_fk_missing_skip(branch):
+    with pytest.raises(SkipRecordError, match="Branch not found"):
+        resolver_for().resolve_fk("branch", fk(on_missing="skip"), {"code": "NOPE"})
 
 
 def test_fk_missing_null(branch):
@@ -57,7 +62,7 @@ def test_fk_required_key():
 
 
 def test_transform_returning_none_is_missing(branch):
-    with pytest.raises(SkipRecordError):
+    with pytest.raises(ResolutionError):
         resolver_for().resolve_fk("branch", fk(transform=lambda v: None), {"code": "AF01"})
 
 
@@ -163,7 +168,14 @@ class TestDeferred:
             raise BadMoveError("loop")
 
         Node.objects.create(remote_ref="a", name="a")
-        spec = ForeignKey(SELF, source="parent", lookup="remote_ref", deferred=True, deferred_errors=(BadMoveError,))
+        spec = ForeignKey(
+            SELF,
+            source="parent",
+            lookup="remote_ref",
+            deferred=True,
+            on_missing="skip",
+            deferred_errors=(BadMoveError,),
+        )
         resolver = resolver_for(parent=spec)
         resolver.defer("a", {"parent": "a"})
         monkeypatch.setattr(Node.objects, "bulk_update", boom)

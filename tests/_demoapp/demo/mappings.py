@@ -77,7 +77,7 @@ def nodes(**kwargs: Any) -> SyncMapping[Node]:
         fields={
             "name": "name",
             "extras": Field(default={}),
-            "parent": ForeignKey(SELF, source="parent", lookup="remote_ref", deferred=True),
+            "parent": ForeignKey(SELF, source="parent", lookup="remote_ref", deferred=True, on_missing="skip"),
         },
         **kwargs,
     )

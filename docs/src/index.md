@@ -23,18 +23,23 @@ flowchart LR
 
 For one mapping, `SyncEngine.run()`:
 
-1. Builds the query parameters. With `delta=True` it adds the endpoint's `delta_param` set to the last successful
-   sync date from the store.
-2. Takes a lock named `<lock_prefix>:<model_name>`, so the same model is never synced twice at once.
+1. Takes a lock named `<lock_prefix>:<model_name>`, so the same model is never synced twice at once, and notes
+   the start time of the run.
+2. Builds the query parameters. With `delta=True` it adds the endpoint's `delta_param` set to the last successful
+   sync date from the store. This happens under the lock, so a run that waited reads the checkpoint the previous
+   run just wrote.
 3. For each record from the client:
     - skips it (with a warning) if it has no remote id, or silently if `should_process` returns false;
-    - builds the field values and resolves the foreign keys. A missing related row skips the record by default;
+    - builds the field values and resolves the foreign keys. A missing related row fails the record by default
+      (see `on_missing` in [Relations](relations.md));
     - in one transaction: `update_or_create` on `reference_id`, sets many-to-many fields, calls `m2m_hook`
       and `post_process`;
-    - counts it as added or updated, or records the error.
+    - counts it as added, updated or skipped, or records the error.
 4. If any record failed, raises `SyncError` with all messages. The sync is not registered, so the next delta
    sync fetches those records again.
-5. Otherwise sets the deferred links (e.g. tree parents), calls `post_sync`, and registers the sync in the store.
+5. Otherwise sets the deferred links (e.g. tree parents), calls `post_sync`, and registers the sync in the store
+   with the start time from step 1. A remote change made while the run was in progress is newer than that time,
+   so the next delta sync fetches it.
 
 ## Next
 

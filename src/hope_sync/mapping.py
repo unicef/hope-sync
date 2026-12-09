@@ -103,14 +103,17 @@ class ForeignKey:
         source: Remote key (or dotted path) holding the reference value.
         lookup: Local field of ``model`` the value is matched against (e.g. ``"hope_id"``, ``"code"``).
         transform: Applied to the remote value before the lookup; returning ``None`` means "missing".
-        on_missing: What to do when the value is empty or no row matches:
-            ``"skip"`` skips the record (default), ``"null"`` sets the FK to ``None``,
-            ``"error"`` counts the record as failed.
+        on_missing: What to do when the value is empty or no row matches: ``"error"`` counts the record
+            as failed (default), so the run is not registered and a delta sync fetches it again;
+            ``"skip"`` skips the record (counted in ``stats["skip"]``); ``"null"`` sets the FK to ``None``.
+            Use ``"skip"`` only when a missing row is expected: with delta sync a skipped record is not
+            fetched again until it changes on the remote or a full sync runs.
         required: An absent key is a record error (``KeyError``).
         case_insensitive: Match with ``__iexact``.
         deferred: Resolve after all records are saved, in one bulk update. Needed when the related row
-            may arrive later in the same sync, e.g. a parent in a tree. Only ``"skip"`` and ``"null"``
-            are allowed; a skipped link is logged and the record keeps its current value.
+            may arrive later in the same sync, e.g. a parent in a tree. ``on_missing`` must be set
+            explicitly to ``"skip"`` or ``"null"``; a skipped link is logged and the record keeps its
+            current value.
         deferred_errors: Exceptions from the deferred bulk update that are logged instead of raised
             (e.g. ``mptt.exceptions.InvalidMove``).
 
@@ -120,7 +123,7 @@ class ForeignKey:
     source: str
     lookup: str
     transform: Transform | None = None
-    on_missing: OnMissing = "skip"
+    on_missing: OnMissing = "error"
     required: bool = False
     case_insensitive: bool = False
     deferred: bool = False
@@ -221,7 +224,10 @@ class SyncMapping[T: Model]:
         object.__setattr__(self, "fields", normalized)
         for name, spec in normalized.items():
             if isinstance(spec, ForeignKey) and spec.deferred and spec.on_missing == "error":
-                raise ValueError(f"{self.name}.{name}: a deferred ForeignKey cannot use on_missing='error'")
+                raise ValueError(
+                    f"{self.name}.{name}: a deferred ForeignKey cannot use on_missing='error'; "
+                    "set on_missing='skip' or 'null'"
+                )
 
     def _specs[S](self, kind: type[S]) -> Iterator[tuple[str, S]]:
         for name, spec in self.fields.items():

@@ -14,13 +14,21 @@ The value of `record["business_area_code"]` is looked up as `Office.objects.get(
 | `source` | | Remote key or dotted path. |
 | `lookup` | | Field of `model` the value is matched against. |
 | `transform` | `None` | Applied to the remote value first. Returning `None` means "missing". |
-| `on_missing` | `"skip"` | Empty value or no matching row: `"skip"` the record, set `"null"`, or count an `"error"`. |
+| `on_missing` | `"error"` | Empty value or no matching row: count an `"error"`, `"skip"` the record, or set `"null"`. |
 | `required` | `False` | Absent key fails the record. |
 | `case_insensitive` | `False` | Match with `__iexact`. |
 | `deferred` | `False` | Set after all records are saved. See below. |
 
-A skipped record is logged as a warning and not counted. Skip is the default so that a child whose parent
-has not been synced yet is not created half-linked; it is picked up on a later run.
+### Choosing `on_missing`
+
+- `"error"` (default): the record fails, the other records are still processed, and the run raises at the end
+  without being registered. The next delta sync asks for the same records again, so nothing is lost once the
+  related row exists. Use it when a missing row means the related entity has not been synced yet.
+- `"skip"`: the record is logged as a warning and counted in `stats["skip"]`, and the run can still succeed.
+  With delta sync **a skipped record is not fetched again** until it changes on the remote or a full sync runs.
+  Use it only when the missing row is expected and permanent, e.g. records of an office you filter out on
+  purpose.
+- `"null"`: the record is saved with an empty link. For optional relations.
 
 Extracting an id from a URL:
 
@@ -56,7 +64,7 @@ A link to a row that may arrive later in the same response, typically a parent i
 ```python
 from hope_sync import SELF
 
-"parent": ForeignKey(SELF, source="parent", lookup="hope_id", deferred=True,
+"parent": ForeignKey(SELF, source="parent", lookup="hope_id", deferred=True, on_missing="skip",
                      deferred_errors=(InvalidMove,))
 ```
 
@@ -64,8 +72,9 @@ Deferred links are collected while records are saved and applied at the end of t
 `bulk_update` per field, so records can come in any order.
 
 - A record without a parent value keeps its current parent.
-- A missing child or parent row is logged at INFO and skipped; with `on_missing="null"` the link is cleared.
-  `on_missing="error"` is not allowed for deferred links.
+- Deferred links must set `on_missing` explicitly: `"skip"` logs a missing child or parent row at INFO and
+  leaves the link as it is; `"null"` clears it. `"error"` is not allowed, because the run's records are already
+  saved when deferred links are set.
 - Exceptions listed in `deferred_errors` from the bulk update are logged instead of raised.
 
 Rebuild derived data, such as MPTT tree fields, in `post_sync`:

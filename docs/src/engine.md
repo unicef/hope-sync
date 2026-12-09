@@ -30,11 +30,16 @@ A `SyncStore` remembers when each model was last synced successfully:
 ```python
 class SyncStore(Protocol):
     def last_sync(self, model: type[Model]) -> datetime | None: ...
-    def register_sync(self, model: type[Model]) -> None: ...
+    def register_sync(self, model: type[Model], at: datetime) -> None: ...
 ```
 
 With `run(..., delta=True)`, if the endpoint has a `delta_param` and the store has a date, the request gets
 `{delta_param: delta_format(last_sync)}`. A run is registered only when it finished with no errors.
+
+`at` is the time the run started, taken under the lock before the first request, not the time it finished.
+Records changed on the remote while the run was in progress are therefore fetched again by the next delta sync.
+The parameters are built under the lock too, so a run that waited for the lock uses the checkpoint the previous
+run wrote.
 
 The library ships `NullStore` (the default; remembers nothing) and `InMemoryStore` (for tests). Applications
 implement their own on top of their bookkeeping table.
@@ -45,7 +50,7 @@ implement their own on top of their bookkeeping table.
 |---|---|
 | Client raises one of `remote_errors` | Error added to `stats["errors"]`, run aborted with `error_class`. |
 | Client raises anything else | Propagates unchanged. |
-| `SkipRecordError` while building or saving a record | Warning logged, record not counted. |
+| `SkipRecordError` while building or saving a record | Warning logged, counted in `stats["skip"]`. |
 | One of `record_errors` while building or saving a record | Transaction rolled back, error collected, next record processed. |
 | Any collected error at the end | `error_class` raised with all messages; deferred links, `post_sync` and registration skipped. |
 
@@ -55,10 +60,12 @@ implement their own on top of their bookkeeping table.
 ## Stats
 
 ```python
-{"errors": [], "add": 2, "upd": 5}
+{"errors": [], "add": 2, "upd": 5, "skip": 1}
 ```
 
-Pass `stats=` to `run()` to accumulate into an existing dict.
+`skip` counts records skipped with `SkipRecordError`, including foreign keys with `on_missing="skip"`. Records
+rejected by `should_process` or without a remote id are not counted. Pass `stats=` to `run()` to accumulate into an
+existing dict.
 
 ## Locking
 

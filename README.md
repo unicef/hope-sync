@@ -45,7 +45,7 @@ registry.register(SyncMapping(
     fields={
         **copy_fields("name", "status"),
         "start_date": Field(required=True),
-        # remote "business_area_code" matched against Office.code; records with no match are skipped
+        # remote "business_area_code" matched against Office.code; a record with no match fails the run
         "country_office": ForeignKey(Office, source="business_area_code", lookup="code"),
     },
     should_process=lambda record, options: record["status"] in ("ACTIVE", "DRAFT"),
@@ -53,7 +53,7 @@ registry.register(SyncMapping(
 
 engine = SyncEngine(MyClient(), store=MySyncStore(), remote_errors=(MyApiError,))
 stats = engine.run_many(registry.ordered(), delta=True)
-# {"offices": {"errors": [], "add": 3, "upd": 10}, "programs": {...}}
+# {"offices": {"errors": [], "add": 3, "upd": 10, "skip": 0}, "programs": {...}}
 ```
 
 `MyClient` is any object with `get(path, params) -> Iterable[dict]` that follows pagination itself.
