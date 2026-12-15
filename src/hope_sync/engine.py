@@ -98,10 +98,10 @@ class SyncEngine:
     ) -> Stats:
         """Sync one mapping.
 
-        For each record: skip it if it has no remote id or ``should_process`` rejects it; otherwise
-        upsert the row on ``reference_id`` and set its many-to-many fields in one transaction, then
-        call ``m2m_hook`` and ``post_process``. A :class:`SkipRecordError` skips the record (logged);
-        a ``record_errors`` exception is collected.
+        For each record: skip it if it has no remote id or ``should_process`` rejects it; otherwise, in
+        one transaction, resolve its field values, call ``prepare``, upsert the row on ``reference_id``,
+        set its many-to-many fields, then call ``m2m_hook`` and ``post_process``. A :class:`SkipRecordError`
+        skips the record (logged); a ``record_errors`` exception is collected.
 
         After the loop, if any error was collected, ``error_class`` is raised and the sync is not
         registered. Otherwise deferred links are resolved, ``post_sync`` is called and the sync is
@@ -148,8 +148,10 @@ class SyncEngine:
         if mapping.should_process is not None and not mapping.should_process(record, options):
             return
         try:
-            defaults = resolver.resolve_values(record)
             with transaction.atomic():
+                defaults = resolver.resolve_values(record)
+                if mapping.prepare is not None:
+                    defaults = mapping.prepare(record, defaults)
                 instance, created = mapping.model._default_manager.update_or_create(
                     defaults=defaults, **{mapping.reference_id: reference}
                 )

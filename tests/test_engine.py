@@ -8,6 +8,7 @@ from demo import mappings
 from demo.clients import FakeClient, FakeRemoteError
 from demo.models import Branch, Category, Nation, Node, Project
 
+from django.db import transaction
 from django.utils import timezone
 
 from hope_sync import (
@@ -335,3 +336,37 @@ def test_run_many_in_order(caplog):
     }
     assert "Start fetching 'nation' data from HOPE core..." in caplog.text
     assert Branch.objects.get().nations.count() == 1
+
+
+class TestPrepare:
+    def test_prepare_changes_values_inside_transaction(self):
+        seen = []
+
+        def prepare(record, defaults):
+            seen.append(transaction.get_connection().in_atomic_block)
+            return {**defaults, "name": defaults["name"].upper()}
+
+        engine(FakeClient.single("nations", nation("n1", "af"))).run(mappings.nations(prepare=prepare))
+        assert Nation.objects.get().name == "AF"
+        assert seen == [True]
+
+    def test_prepare_error_fails_record_and_rolls_back(self):
+        def prepare(record, defaults):
+            if record["id"] == "n1":
+                raise ValueError("type mismatch")
+            return defaults
+
+        client = FakeClient.single("nations", nation("n1", "AF"), nation("n2", "UA"))
+        stats = {"errors": [], "add": 0, "upd": 0, "skip": 0}
+        with pytest.raises(SyncError, match="Failed to sync DB record 'n1': type mismatch"):
+            engine(client).run(mappings.nations(prepare=prepare), stats=stats)
+        assert list(Nation.objects.values_list("remote_ref", flat=True)) == ["n2"]
+        assert stats["add"] == 1
+
+    def test_prepare_skip(self):
+        def prepare(record, defaults):
+            raise SkipRecordError("not now")
+
+        stats = engine(FakeClient.single("nations", nation("n1", "AF"))).run(mappings.nations(prepare=prepare))
+        assert stats == {"errors": [], "add": 0, "upd": 0, "skip": 1}
+        assert not Nation.objects.exists()

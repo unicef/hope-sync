@@ -201,6 +201,9 @@ class SyncMapping[T: Model]:
         remote_id: Remote key holding the record id. Records without it are skipped.
         depends_on: Names of mappings that must be synced first (their rows are referenced here).
         should_process: ``(record, options) -> bool``; falsy skips the record silently.
+        prepare: ``(record, defaults) -> defaults``, called inside the record's transaction just before the
+            upsert, with the resolved field values. Returns the values to save. Use it for checks that need
+            the current row (e.g. ``select_for_update``). May raise to fail or skip the record.
         m2m_hook: ``(instance, record)``, called after the row and its many-to-many fields are saved.
         post_process: ``(instance, created)``, called last for each saved record. May raise to fail it.
         post_sync: ``(stats)``, called once after a successful run, after deferred links are resolved.
@@ -215,6 +218,7 @@ class SyncMapping[T: Model]:
     remote_id: str = "id"
     depends_on: tuple[str, ...] = ()
     should_process: Callable[[Record, Options], bool] | None = None
+    prepare: Callable[[Record, dict[str, Any]], dict[str, Any]] | None = None
     m2m_hook: Callable[[T, Record], None] | None = None
     post_process: Callable[[T, bool], None] | None = None
     post_sync: Callable[[Stats], None] | None = None

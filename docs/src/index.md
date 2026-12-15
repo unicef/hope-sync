@@ -30,10 +30,9 @@ For one mapping, `SyncEngine.run()`:
    run just wrote.
 3. For each record from the client:
     - skips it (with a warning) if it has no remote id, or silently if `should_process` returns false;
-    - builds the field values and resolves the foreign keys. A missing related row fails the record by default
-      (see `on_missing` in [Relations](relations.md));
-    - in one transaction: `update_or_create` on `reference_id`, sets many-to-many fields, calls `m2m_hook`
-      and `post_process`;
+    - in one transaction: builds the field values and resolves the foreign keys (a missing related row fails
+      the record by default, see `on_missing` in [Relations](relations.md)), calls `prepare`, runs
+      `update_or_create` on `reference_id`, sets many-to-many fields, calls `m2m_hook` and `post_process`;
     - counts it as added, updated or skipped, or records the error.
 4. If any record failed, raises `SyncError` with all messages. The sync is not registered, so the next delta
    sync fetches those records again.
