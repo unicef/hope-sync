@@ -7,4 +7,4 @@ class SkipRecordError(Exception):
 
 
 class ResolutionError(Exception):
-    """A related object could not be resolved and its foreign key is configured with ``on_missing="error"``."""
+    """A reference could not be resolved: no row matches it, or it is empty and the field is not nullable."""

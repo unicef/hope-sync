@@ -23,7 +23,7 @@ import copy
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Final, Literal
+from typing import Any, Final
 
 from django.apps import apps
 from django.core.exceptions import FieldDoesNotExist
@@ -38,7 +38,6 @@ type ModelRef = type[Model] | str
 """A model class, an ``"app_label.ModelName"`` string, or :data:`SELF`."""
 
 type Transform = Callable[[Any], Any]
-type OnMissing = Literal["skip", "null", "error"]
 
 
 class _Missing:
@@ -98,24 +97,25 @@ class Field:
 class ForeignKey:
     """A local foreign key resolved from a remote value.
 
+    Resolution rules, the same for regular and deferred keys:
+
+    - a non-empty value that matches no row raises :class:`~hope_sync.ResolutionError`, so the record (or, for a
+      deferred key, the run) fails and the delta checkpoint does not advance;
+    - an empty value (absent key, ``None``, ``""``, or ``transform`` returning ``None``) sets the key to ``None``
+      when the local field is nullable, and raises :class:`~hope_sync.ResolutionError` otherwise.
+
+    To leave records out on purpose, use ``SyncMapping.should_process`` or raise
+    :class:`~hope_sync.SkipRecordError` from a hook.
+
     Attributes:
         model: The related model (class, ``"app.Model"`` or :data:`SELF`).
         source: Remote key (or dotted path) holding the reference value.
         lookup: Local field of ``model`` the value is matched against (e.g. ``"hope_id"``, ``"code"``).
-        transform: Applied to the remote value before the lookup; returning ``None`` means "missing".
-        on_missing: What to do when the value is empty or no row matches: ``"error"`` counts the record
-            as failed (default), so the run is not registered and a delta sync fetches it again;
-            ``"skip"`` skips the record (counted in ``stats["skip"]``); ``"null"`` sets the FK to ``None``.
-            Use ``"skip"`` only when a missing row is expected: with delta sync a skipped record is not
-            fetched again until it changes on the remote or a full sync runs.
+        transform: Applied to the remote value before the lookup; returning ``None`` means "empty".
         required: An absent key is a record error (``KeyError``).
-        case_insensitive: Match with ``__iexact``.
-        deferred: Resolve after all records are saved, in one bulk update. Needed when the related row
-            may arrive later in the same sync, e.g. a parent in a tree. ``on_missing`` must be set
-            explicitly to ``"skip"`` or ``"null"``; a skipped link is logged and the record keeps its
-            current value.
-        deferred_errors: Exceptions from the deferred bulk update that are logged instead of raised
-            (e.g. ``mptt.exceptions.InvalidMove``).
+        case_insensitive: Match string values ignoring case.
+        deferred: Resolve after all records are saved, in bulk. Needed when the related row may arrive later
+            in the same sync, e.g. a parent in a tree.
 
     """
 
@@ -123,11 +123,9 @@ class ForeignKey:
     source: str
     lookup: str
     transform: Transform | None = None
-    on_missing: OnMissing = "error"
     required: bool = False
     case_insensitive: bool = False
     deferred: bool = False
-    deferred_errors: tuple[type[Exception], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,7 +133,8 @@ class ManyToMany:
     """A local many-to-many relation set from a remote list.
 
     If ``source`` is absent from the record the relation is left untouched; an empty list clears it.
-    Values that match no local row are ignored.
+    ``None`` items are ignored. A value that matches no local row, or a non-dict item when ``item_key`` is set,
+    raises :class:`~hope_sync.ResolutionError`, so the record is rolled back and counted as failed.
 
     Attributes:
         model: The related model (class or ``"app.Model"``).
@@ -143,7 +142,7 @@ class ManyToMany:
         lookup: Local field of ``model`` the values are matched against.
         item_key: When the list holds dicts, the key to read from each; non-dict items are ignored.
         transform: Applied to each non-``None`` value before matching.
-        case_insensitive: Compare string values case-insensitively.
+        case_insensitive: Compare string values ignoring case.
 
     """
 
@@ -226,12 +225,6 @@ class SyncMapping[T: Model]:
     def __post_init__(self) -> None:
         normalized = {name: Field(spec) if isinstance(spec, str) else spec for name, spec in self.fields.items()}
         object.__setattr__(self, "fields", normalized)
-        for name, spec in normalized.items():
-            if isinstance(spec, ForeignKey) and spec.deferred and spec.on_missing == "error":
-                raise ValueError(
-                    f"{self.name}.{name}: a deferred ForeignKey cannot use on_missing='error'; "
-                    "set on_missing='skip' or 'null'"
-                )
 
     def _specs[S](self, kind: type[S]) -> Iterator[tuple[str, S]]:
         for name, spec in self.fields.items():

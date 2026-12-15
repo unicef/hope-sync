@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from typing import Any, Final, Literal, Protocol
 
 MESSAGES: Final[dict[str, str]] = {
+    "DEFERRED_LINK_FAILURE": "Failed to set deferred links of '{entity}':\n{error}",
     "RECORD_MISSING_REFERENCE_ID": "Skipping record due to missing '{remote_id}': {record}",
     "RECORD_SKIPPED": "Skipped record '{reference_id_val}': {error}",
     "RECORD_SYNC_FAILURE": "Failed to sync DB record '{reference_id_val}': {error}",

@@ -1,10 +1,12 @@
-import logging
+import re
 
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from demo import mappings
-from demo.models import Branch, Category, Nation, Node
+from demo.models import Branch, Category, Nation, Node, Project
 
-from hope_sync import SELF, Endpoint, ForeignKey, ManyToMany, ResolutionError, SkipRecordError, SyncMapping
+from hope_sync import Endpoint, ForeignKey, ManyToMany, ResolutionError, SyncMapping
 from hope_sync.resolver import Resolver
 
 pytestmark = pytest.mark.django_db
@@ -20,7 +22,8 @@ def fk(**kwargs):
 
 
 def resolver_for(**fields):
-    return Resolver(SyncMapping(name="t", model=Node, endpoint=Endpoint("t"), reference_id="remote_ref", fields=fields))
+    mapping = SyncMapping(name="t", model=Project, endpoint=Endpoint("t"), reference_id="remote_ref", fields=fields)
+    return Resolver(mapping)
 
 
 def test_fk_found(branch):
@@ -36,24 +39,33 @@ def test_fk_transform(branch):
     assert resolver_for().resolve_fk("branch", spec, {"url": "https://x/api/branch/AF01/"}) == branch
 
 
-@pytest.mark.parametrize("record", [{"code": "NOPE"}, {"code": None}, {"code": ""}, {}])
-def test_fk_missing_errors_by_default(branch, record):
-    with pytest.raises(ResolutionError, match="Branch not found"):
+def test_fk_unknown_value_errors(branch):
+    with pytest.raises(ResolutionError, match=r"branch: Branch not found \(short_code='NOPE'\)"):
+        resolver_for().resolve_fk("branch", fk(), {"code": "NOPE"})
+
+
+@pytest.mark.parametrize("record", [{"code": None}, {"code": ""}, {}])
+def test_fk_empty_value_of_not_nullable_field_errors(branch, record):
+    with pytest.raises(ResolutionError, match="branch: empty reference, but the field is not nullable"):
         resolver_for().resolve_fk("branch", fk(), record)
 
 
-def test_fk_missing_skip(branch):
-    with pytest.raises(SkipRecordError, match="Branch not found"):
-        resolver_for().resolve_fk("branch", fk(on_missing="skip"), {"code": "NOPE"})
+@pytest.mark.parametrize("record", [{"category": None}, {"category": ""}, {}])
+def test_fk_empty_value_of_nullable_field_is_none(record):
+    spec = ForeignKey(Category, source="category", lookup="remote_ref")
+    assert resolver_for().resolve_fk("category", spec, record) is None
 
 
-def test_fk_missing_null(branch):
-    assert resolver_for().resolve_fk("branch", fk(on_missing="null"), {"code": "NOPE"}) is None
+def test_fk_unknown_value_of_nullable_field_errors():
+    spec = ForeignKey(Category, source="category", lookup="remote_ref")
+    with pytest.raises(ResolutionError, match="Category not found"):
+        resolver_for().resolve_fk("category", spec, {"category": "gone"})
 
 
-def test_fk_missing_error(branch):
-    with pytest.raises(ResolutionError):
-        resolver_for().resolve_fk("branch", fk(on_missing="error"), {"code": "NOPE"})
+def test_fk_value_the_lookup_cannot_hold_errors():
+    spec = ForeignKey(Category, source="category", lookup="pk")
+    with pytest.raises(ResolutionError, match="Category not found"):
+        resolver_for().resolve_fk("category", spec, {"category": "not-a-number"})
 
 
 def test_fk_required_key():
@@ -61,8 +73,8 @@ def test_fk_required_key():
         resolver_for().resolve_fk("branch", fk(required=True), {})
 
 
-def test_transform_returning_none_is_missing(branch):
-    with pytest.raises(ResolutionError):
+def test_transform_returning_none_is_empty(branch):
+    with pytest.raises(ResolutionError, match="empty reference"):
         resolver_for().resolve_fk("branch", fk(transform=lambda v: None), {"code": "AF01"})
 
 
@@ -92,9 +104,22 @@ class TestManyToMany:
         return Resolver(mappings.branches())
 
     def test_set(self, branch, nations, resolver):
-        record = {"countries": [{"iso_code2": "af"}, {"iso_code2": "UA"}, {"iso_code2": "ZZ"}, {"x": 1}, "bad"]}
+        record = {"countries": [{"iso_code2": "af"}, {"iso_code2": "UA"}, {"x": 1}, {"iso_code2": None}]}
         resolver.set_many_to_many(branch, record)
         assert set(branch.nations.all()) == set(nations)
+
+    @pytest.mark.parametrize(
+        ("items", "missing"),
+        [
+            ([{"iso_code2": "AF"}, {"iso_code2": "ZZ"}], "['ZZ']"),
+            ([{"iso_code2": "AF"}, "bad"], "['bad']"),
+        ],
+    )
+    def test_unresolved_item_errors_and_leaves_relation(self, branch, nations, resolver, items, missing):
+        branch.nations.set(nations[1:])
+        with pytest.raises(ResolutionError, match=re.escape(f"nations: Nation not found (alpha2 in {missing})")):
+            resolver.set_many_to_many(branch, {"countries": items})
+        assert list(branch.nations.all()) == nations[1:]
 
     def test_absent_key_leaves_relation(self, branch, nations, resolver):
         branch.nations.set(nations)
@@ -139,46 +164,68 @@ class TestDeferred:
         assert child.parent == parent
         assert parent.parent is None
 
-    def test_missing_child_or_parent_is_logged(self, caplog):
+    def test_missing_child_or_parent_errors_after_saving_the_rest(self):
+        root = Node.objects.create(remote_ref="root", name="r")
         Node.objects.create(remote_ref="child", name="c")
+        Node.objects.create(remote_ref="other", name="o")
         resolver = Resolver(mappings.nodes())
-        resolver.defer("ghost", {"parent": "child"})
+        resolver.defer("ghost", {"parent": "root"})
         resolver.defer("child", {"parent": "ghost-parent"})
-        with caplog.at_level(logging.INFO, logger="hope_sync.resolver"):
+        resolver.defer("other", {"parent": "root"})
+        with pytest.raises(ResolutionError) as e:
             resolver.resolve_deferred()
-        assert "'ghost' not found" in caplog.text
-        assert "'ghost-parent' not found" in caplog.text
+        assert "Node 'ghost' not found to set 'parent'" in str(e.value)
+        assert "'child': parent: Node not found (remote_ref='ghost-parent')" in str(e.value)
         assert Node.objects.get(remote_ref="child").parent is None
+        assert Node.objects.get(remote_ref="other").parent == root
 
-    def test_missing_parent_null_clears_link(self):
+    @pytest.mark.parametrize("record", [{"parent": None}, {"parent": ""}, {}])
+    def test_empty_parent_clears_link(self, record):
         root = Node.objects.create(remote_ref="root", name="r")
         child = Node.objects.create(remote_ref="child", name="c", parent=root)
-        spec = ForeignKey(SELF, source="parent", lookup="remote_ref", deferred=True, on_missing="null")
-        resolver = resolver_for(parent=spec)
-        resolver.defer("child", {"parent": "gone"})
+        resolver = Resolver(mappings.nodes())
+        resolver.defer("child", record)
         resolver.resolve_deferred()
         child.refresh_from_db()
         assert child.parent is None
 
-    def test_bulk_update_errors_logged(self, caplog, monkeypatch):
-        class BadMoveError(Exception):
-            pass
-
-        def boom(*args, **kwargs):
-            raise BadMoveError("loop")
-
-        Node.objects.create(remote_ref="a", name="a")
-        spec = ForeignKey(
-            SELF,
-            source="parent",
-            lookup="remote_ref",
-            deferred=True,
-            on_missing="skip",
-            deferred_errors=(BadMoveError,),
-        )
-        resolver = resolver_for(parent=spec)
-        resolver.defer("a", {"parent": "a"})
-        monkeypatch.setattr(Node.objects, "bulk_update", boom)
-        with caplog.at_level(logging.INFO, logger="hope_sync"):
+    def test_empty_reference_of_not_nullable_field_errors(self, branch):
+        Project.objects.create(remote_ref="p1", title="P", status="x", branch=branch)
+        resolver = resolver_for(branch=fk(deferred=True))
+        resolver.defer("p1", {"code": None})
+        with pytest.raises(ResolutionError, match="'p1': branch: empty reference"):
             resolver.resolve_deferred()
-        assert "Bulk update of 'node.parent' failed: loop" in caplog.text
+
+    def test_case_insensitive_and_typed_values(self):
+        branch = Branch.objects.create(remote_ref="7", title="B", short_code="AF01")
+        project = Project.objects.create(remote_ref="1", title="P", status="x", branch=branch)
+        resolver = resolver_for(branch=fk(deferred=True, case_insensitive=True))
+        resolver.defer(1, {"code": "af01"})
+        resolver.resolve_deferred()
+        project.refresh_from_db()
+        assert project.branch == branch
+
+    def test_queries_do_not_grow_with_records(self):
+        def count(n):
+            Node.objects.all().delete()
+            Node.objects.bulk_create(Node(remote_ref=f"n{i}", name="n") for i in range(n + 1))
+            resolver = Resolver(mappings.nodes())
+            for i in range(1, n + 1):
+                resolver.defer(f"n{i}", {"parent": f"n{i - 1}"})
+            with CaptureQueriesContext(connection) as ctx:
+                resolver.resolve_deferred()
+            return len(ctx.captured_queries)
+
+        assert count(2) == count(20)
+
+    def test_nothing_deferred_runs_no_queries(self, django_assert_num_queries):
+        with django_assert_num_queries(0):
+            Resolver(mappings.nodes()).resolve_deferred()
+
+    @pytest.mark.parametrize("lookup", ["id", "pk"])
+    def test_value_the_lookup_cannot_hold_errors(self, branch, lookup):
+        Project.objects.create(remote_ref="p1", title="P", status="x", branch=branch)
+        resolver = resolver_for(branch=fk(lookup=lookup, deferred=True))
+        resolver.defer("p1", {"code": "not-a-number"})
+        with pytest.raises(ResolutionError, match=rf"'p1': branch: Branch not found \({lookup}='not-a-number'\)"):
+            resolver.resolve_deferred()

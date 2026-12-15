@@ -67,19 +67,6 @@ def test_related_model():
     assert mapping.related_model(Project) is Project
 
 
-def test_deferred_error_not_allowed():
-    with pytest.raises(ValueError, match="deferred"):
-        SyncMapping(
-            name="n",
-            model=Node,
-            endpoint=Endpoint("n"),
-            reference_id="remote_ref",
-            fields={
-                "parent": ForeignKey(SELF, source="parent", lookup="remote_ref", deferred=True, on_missing="error")
-            },
-        )
-
-
 @pytest.mark.parametrize(
     "kwargs",
     [

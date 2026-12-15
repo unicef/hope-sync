@@ -13,8 +13,6 @@ from django.utils import timezone
 
 from hope_sync import (
     Endpoint,
-    Field,
-    ForeignKey,
     InMemoryStore,
     SkipRecordError,
     SyncEngine,
@@ -110,16 +108,21 @@ class TestRelations:
         assert Project.objects.filter(remote_ref="p2").exists()
         assert store.last_sync(Project) is None
 
-    def test_missing_related_row_skipped_when_opted_in(self, branch, caplog):
-        fields = {
-            "title": Field("name", required=True),
-            "branch": ForeignKey(Branch, source="branch_code", lookup="short_code", on_missing="skip"),
-        }
-        client = FakeClient.single("projects", self.project(branch_code="NOPE"), self.project("p2"))
-        with caplog.at_level(logging.INFO, logger="hope_sync"):
-            stats = engine(client).run(mappings.projects(fields=fields))
-        assert stats == {"errors": [], "add": 1, "upd": 0, "skip": 1}
-        assert "Skipped record 'p1': branch: Branch not found (short_code='NOPE')" in caplog.text
+    def test_empty_reference_of_not_nullable_field_fails(self, branch):
+        client = FakeClient.single("projects", self.project(branch_code=None), self.project("p2"))
+        with pytest.raises(SyncError, match=r"'p1': branch: empty reference, but the field is not nullable"):
+            engine(client).run(mappings.projects())
+        assert list(Project.objects.values_list("remote_ref", flat=True)) == ["p2"]
+
+    def test_unresolved_many_to_many_fails_record(self):
+        Nation.objects.create(remote_ref="n1", name="A", alpha2="AF")
+        client = FakeClient.single(
+            "branches",
+            {"id": "b1", "name": "B", "code": "AF01", "countries": [{"iso_code2": "AF"}, {"iso_code2": "ZZ"}]},
+        )
+        with pytest.raises(SyncError, match=r"'b1': nations: Nation not found"):
+            engine(client).run(mappings.branches())
+        assert not Branch.objects.exists()
 
     def test_many_to_many(self):
         Nation.objects.create(remote_ref="n1", name="A", alpha2="AF")
@@ -145,12 +148,28 @@ class TestRelations:
         assert leaf.extras == {}
         assert Node.objects.get(remote_ref="root").extras == {"a": 1}
 
-    def test_update_without_parent_keeps_parent(self):
+    def test_update_without_parent_clears_parent(self):
         root = Node.objects.create(remote_ref="root", name="root")
         Node.objects.create(remote_ref="leaf", name="leaf", parent=root)
-        engine(FakeClient.single("nodes", {"id": "leaf", "name": "renamed"})).run(mappings.nodes())
+        engine(FakeClient.single("nodes", {"id": "leaf", "name": "renamed", "parent": None})).run(mappings.nodes())
         leaf = Node.objects.get(remote_ref="leaf")
-        assert (leaf.name, leaf.parent) == ("renamed", root)
+        assert (leaf.name, leaf.parent) == ("renamed", None)
+
+    def test_missing_deferred_parent_fails_run_after_saving_the_rest(self):
+        store = InMemoryStore()
+        calls = []
+        client = FakeClient.single(
+            "nodes",
+            {"id": "root", "name": "root"},
+            {"id": "leaf", "name": "leaf", "parent": "root"},
+            {"id": "orphan", "name": "orphan", "parent": "gone"},
+        )
+        expected = r"Failed to set deferred links of 'node':\n'orphan': parent: Node not found"
+        with pytest.raises(SyncError, match=expected):
+            engine(client, store=store).run(mappings.nodes(post_sync=calls.append))
+        assert Node.objects.get(remote_ref="leaf").parent.remote_ref == "root"
+        assert calls == []
+        assert store.last_sync(Node) is None
 
 
 class TestHooks:

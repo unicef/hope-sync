@@ -62,7 +62,7 @@ def projects(fields: dict[str, Any] | None = None, **kwargs: Any) -> SyncMapping
             "title": Field("name", required=True),
             "budget": Field("amount", transform=int),
             "branch": ForeignKey(Branch, source="branch_code", lookup="short_code", required=True),
-            "category": ForeignKey("demo.Category", source="category", lookup="remote_ref", on_missing="null"),
+            "category": ForeignKey("demo.Category", source="category", lookup="remote_ref"),
         },
         **kwargs,
     )
@@ -77,7 +77,7 @@ def nodes(**kwargs: Any) -> SyncMapping[Node]:
         fields={
             "name": "name",
             "extras": Field(default={}),
-            "parent": ForeignKey(SELF, source="parent", lookup="remote_ref", deferred=True, on_missing="skip"),
+            "parent": ForeignKey(SELF, source="parent", lookup="remote_ref", deferred=True),
         },
         **kwargs,
     )

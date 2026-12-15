@@ -53,6 +53,7 @@ implement their own on top of their bookkeeping table.
 | `SkipRecordError` while building or saving a record | Warning logged, counted in `stats["skip"]`. |
 | One of `record_errors` while building or saving a record | Transaction rolled back, error collected, next record processed. |
 | Any collected error at the end | `error_class` raised with all messages; deferred links, `post_sync` and registration skipped. |
+| A deferred link cannot be resolved | Resolvable links saved, error added to `stats["errors"]`, `error_class` raised; `post_sync` and registration skipped. |
 
 `record_errors` defaults to `DEFAULT_RECORD_ERRORS`: `DatabaseError`, `KeyError`, `AttributeError`, `ValueError`,
 `TypeError` and `ResolutionError`.
@@ -63,7 +64,7 @@ implement their own on top of their bookkeeping table.
 {"errors": [], "add": 2, "upd": 5, "skip": 1}
 ```
 
-`skip` counts records skipped with `SkipRecordError`, including foreign keys with `on_missing="skip"`. Records
+`skip` counts records skipped with `SkipRecordError`. Records
 rejected by `should_process` or without a remote id are not counted. Pass `stats=` to `run()` to accumulate into an
 existing dict.
 

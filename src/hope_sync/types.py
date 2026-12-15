@@ -11,8 +11,8 @@ type Options = Mapping[str, Any]
 class Stats(TypedDict):
     """Result of a run: collected errors and the number of rows added, updated and skipped.
 
-    ``skip`` counts records skipped with :class:`SkipRecordError`, e.g. a foreign key with
-    ``on_missing="skip"`` that found no row. Records rejected by ``should_process`` are not counted.
+    ``skip`` counts records skipped with :class:`SkipRecordError` raised from a hook. Records rejected by
+    ``should_process`` are not counted.
     """
 
     errors: list[str]

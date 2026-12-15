@@ -104,8 +104,9 @@ class SyncEngine:
         skips the record (logged); a ``record_errors`` exception is collected.
 
         After the loop, if any error was collected, ``error_class`` is raised and the sync is not
-        registered. Otherwise deferred links are resolved, ``post_sync`` is called and the sync is
-        registered in the store.
+        registered. Otherwise deferred links are resolved; if one cannot be resolved, the resolvable links
+        are kept, ``error_class`` is raised and the sync is not registered. Otherwise ``post_sync`` is called
+        and the sync is registered in the store.
 
         The checkpoint registered is the time the run started, taken under the lock before anything is
         fetched, so a remote change made while the run is in progress is fetched again by the next delta
@@ -132,7 +133,13 @@ class SyncEngine:
 
             if stats["errors"]:
                 raise self.error_class("\n".join(stats["errors"]))
-            resolver.resolve_deferred()
+            try:
+                resolver.resolve_deferred()
+            except ResolutionError as e:
+                error = format_msg("DEFERRED_LINK_FAILURE", entity=model_name, error=str(e))
+                stats["errors"].append(error)
+                logger.error(error)  # noqa: TRY400
+                raise self.error_class(error) from e
             if mapping.post_sync is not None:
                 mapping.post_sync(stats)
             self.store.register_sync(model, at=started)
