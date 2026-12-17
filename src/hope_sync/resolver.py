@@ -8,7 +8,7 @@ from django.db.models import Model
 from django.db.models.functions import Lower
 
 from .exceptions import ResolutionError
-from .mapping import SELF, ForeignKey, ManyToMany, ModelRef, SyncMapping, read
+from .mapping import ForeignKey, ManyToMany, SyncMapping, read
 from .types import Record
 
 BULK_UPDATE_BATCH_SIZE: Final = 1000
@@ -29,7 +29,7 @@ class Resolver:
 
     def __init__(self, mapping: SyncMapping[Any]) -> None:
         self.mapping = mapping
-        self._indexes: dict[ManyToMany, dict[Any, Any]] = {}
+        self._indexes: dict[str, dict[Any, Any]] = {}
         self._pending: defaultdict[str, list[tuple[Any, Any]]] = defaultdict(list)
 
     def _remote_value(self, spec: ForeignKey, record: Record) -> Any:
@@ -38,12 +38,13 @@ class Resolver:
             value = spec.transform(value)
         return None if value == "" else value
 
-    def _key(self, ref: ModelRef, field: str, value: Any, case_insensitive: bool) -> Any:
-        """``value`` as stored in ``ref.field`` (so ``"7"`` matches an integer), for index lookups.
+    @staticmethod
+    def _key(model: type[Model], field: str, value: Any, case_insensitive: bool) -> Any:
+        """``value`` as stored in ``model.field`` (so ``"7"`` matches an integer), for index lookups.
 
         Returns ``None`` for a value the field cannot hold: it matches no row.
         """
-        opts = self.mapping.related_model(ref)._meta
+        opts = model._meta
         model_field = opts.pk if field == "pk" else opts.get_field(field)
         if isinstance(model_field, ModelField):
             try:
@@ -59,7 +60,7 @@ class Resolver:
                 return None
             raise ResolutionError(f"{name}: empty reference, but the field is not nullable")
         if related is None:
-            model = self.mapping.related_model(spec.model)
+            model = self.mapping.related_model(name)
             raise ResolutionError(f"{name}: {model._meta.object_name} not found ({spec.lookup}={value!r})")
         return related
 
@@ -73,7 +74,7 @@ class Resolver:
         """
         related = None
         if (value := self._remote_value(spec, record)) is not None:
-            model = self.mapping.related_model(spec.model)
+            model = self.mapping.related_model(name)
             lookup = f"{spec.lookup}__iexact" if spec.case_insensitive else spec.lookup
             try:
                 related = model._default_manager.get(**{lookup: value})
@@ -88,17 +89,18 @@ class Resolver:
             defaults[name] = self.resolve_fk(name, spec, record)
         return defaults
 
-    def _index(self, spec: ManyToMany) -> dict[Any, Any]:
-        if spec not in self._indexes:
-            model = self.mapping.related_model(spec.model)
-            self._indexes[spec] = {
+    def _index(self, name: str, spec: ManyToMany) -> dict[Any, Any]:
+        if name not in self._indexes:
+            model = self.mapping.related_model(name)
+            self._indexes[name] = {
                 _norm(value, spec.case_insensitive): pk
                 for value, pk in model._default_manager.values_list(spec.lookup, "pk")
             }
-        return self._indexes[spec]
+        return self._indexes[name]
 
     def _many_to_many_pks(self, name: str, spec: ManyToMany, items: Iterable[Any]) -> set[Any]:
-        index = self._index(spec)
+        model = self.mapping.related_model(name)
+        index = self._index(name, spec)
         pks, missing = set(), []
         for item in items:
             value = item
@@ -111,12 +113,11 @@ class Resolver:
                 value = spec.transform(value)
             if value is None:
                 continue
-            if (pk := index.get(self._key(spec.model, spec.lookup, value, spec.case_insensitive))) is None:
+            if (pk := index.get(self._key(model, spec.lookup, value, spec.case_insensitive))) is None:
                 missing.append(value)
             else:
                 pks.add(pk)
         if missing:
-            model = self.mapping.related_model(spec.model)
             raise ResolutionError(f"{name}: {model._meta.object_name} not found ({spec.lookup} in {missing!r})")
         return pks
 
@@ -143,12 +144,12 @@ class Resolver:
         for name, spec in self.mapping.deferred:
             self._pending[name].append((reference, self._remote_value(spec, record)))
 
-    def _related_rows(self, spec: ForeignKey, values: Iterable[Any]) -> dict[Any, Model]:
-        """Rows of ``spec.model`` matching any of ``values``, in one query, keyed like :meth:`_key`."""
-        keys = {self._key(spec.model, spec.lookup, value, spec.case_insensitive) for value in values} - {None}
+    def _related_rows(self, model: type[Model], spec: ForeignKey, values: Iterable[Any]) -> dict[Any, Model]:
+        """Rows of ``model`` matching any of ``values``, in one query, keyed like :meth:`_key`."""
+        keys = {self._key(model, spec.lookup, value, spec.case_insensitive) for value in values} - {None}
         if not keys:
             return {}
-        manager = self.mapping.related_model(spec.model)._default_manager
+        manager = model._default_manager
         if spec.case_insensitive:
             rows = manager.annotate(**{_CI_KEY: Lower(spec.lookup)}).filter(**{f"{_CI_KEY}__in": keys})
         else:
@@ -170,21 +171,22 @@ class Resolver:
         for name, spec in self.mapping.deferred:
             if not (pending := self._pending.pop(name, [])):
                 continue
-            references = {self._key(SELF, reference_id, reference, False) for reference, _ in pending}
+            references = {self._key(owner, reference_id, reference, False) for reference, _ in pending}
             instances = {
                 getattr(row, reference_id): row
                 for row in owner._default_manager.filter(**{f"{reference_id}__in": references - {None}})
             }
-            related_rows = self._related_rows(spec, (value for _, value in pending if value is not None))
+            target = self.mapping.related_model(name)
+            related_rows = self._related_rows(target, spec, (value for _, value in pending if value is not None))
             updates = []
             for reference, value in pending:
-                instance = instances.get(self._key(SELF, reference_id, reference, False))
+                instance = instances.get(self._key(owner, reference_id, reference, False))
                 if instance is None:
                     errors.append(f"{owner._meta.object_name} '{reference}' not found to set '{name}'")
                     continue
                 related = None
                 if value is not None:
-                    related = related_rows.get(self._key(spec.model, spec.lookup, value, spec.case_insensitive))
+                    related = related_rows.get(self._key(target, spec.lookup, value, spec.case_insensitive))
                 try:
                     setattr(instance, name, self._link(name, spec, value, related))
                 except ResolutionError as e:

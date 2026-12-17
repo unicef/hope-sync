@@ -46,7 +46,7 @@ registry.register(SyncMapping(
         **copy_fields("name", "status"),
         "start_date": Field(required=True),
         # remote "business_area_code" matched against Office.code; a record with no match fails the run
-        "country_office": ForeignKey(Office, source="business_area_code", lookup="code"),
+        "country_office": ForeignKey(source="business_area_code", lookup="code"),
     },
     should_process=lambda record, options: record["status"] in ("ACTIVE", "DRAFT"),
 ))

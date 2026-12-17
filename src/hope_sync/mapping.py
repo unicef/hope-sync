@@ -11,12 +11,15 @@ Example (illustrative names only)::
         fields={
             **copy_fields("name", "code", "status"),
             "start": Field("start_date", required=True),
-            "office": ForeignKey(Office, source="business_area_code", lookup="code"),
-            "parent": ForeignKey(SELF, source="parent", lookup="hope_id", deferred=True),
-            "countries": ManyToMany(Country, source="countries", item_key="iso_code2",
-                                    lookup="iso_code2", case_insensitive=True),
+            "office": ForeignKey(source="business_area_code", lookup="code"),
+            "parent": ForeignKey(source="parent", lookup="hope_id", deferred=True),
+            "countries": ManyToMany(source="countries", item_key="iso_code2", lookup="iso_code2",
+                                    case_insensitive=True),
         },
     )
+
+The related model of a :class:`ForeignKey` or :class:`ManyToMany` is the one the local model field points at,
+read from Django (``Program._meta.get_field("office").related_model``), including relations to the model itself.
 """
 
 import copy
@@ -25,17 +28,11 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final
 
-from django.apps import apps
 from django.core.exceptions import FieldDoesNotExist
+from django.db import models
 from django.db.models import Model
 
 from .types import Options, Record, Stats
-
-SELF: Final = "self"
-"""Use as ``ForeignKey.model`` for a relation to the mapped model itself (e.g. a tree parent)."""
-
-type ModelRef = type[Model] | str
-"""A model class, an ``"app_label.ModelName"`` string, or :data:`SELF`."""
 
 type Transform = Callable[[Any], Any]
 
@@ -107,10 +104,12 @@ class ForeignKey:
     To leave records out on purpose, use ``SyncMapping.should_process`` or raise
     :class:`~hope_sync.SkipRecordError` from a hook.
 
+    The related model is the one the local foreign key (or one-to-one) field points at, including the mapped model
+    itself (e.g. a tree parent).
+
     Attributes:
-        model: The related model (class, ``"app.Model"`` or :data:`SELF`).
         source: Remote key (or dotted path) holding the reference value.
-        lookup: Local field of ``model`` the value is matched against (e.g. ``"hope_id"``, ``"code"``).
+        lookup: Field of the related model the value is matched against (e.g. ``"hope_id"``, ``"code"``).
         transform: Applied to the remote value before the lookup; returning ``None`` means "empty".
         required: An absent key is a record error (``KeyError``).
         case_insensitive: Match string values ignoring case.
@@ -119,7 +118,6 @@ class ForeignKey:
 
     """
 
-    model: ModelRef
     source: str
     lookup: str
     transform: Transform | None = None
@@ -136,17 +134,17 @@ class ManyToMany:
     ``None`` items are ignored. A value that matches no local row, or a non-dict item when ``item_key`` is set,
     raises :class:`~hope_sync.ResolutionError`, so the record is rolled back and counted as failed.
 
+    The related model is the one the local many-to-many field points at.
+
     Attributes:
-        model: The related model (class or ``"app.Model"``).
         source: Remote key (or dotted path) holding the list.
-        lookup: Local field of ``model`` the values are matched against.
+        lookup: Field of the related model the values are matched against.
         item_key: When the list holds dicts, the key to read from each; non-dict items are ignored.
         transform: Applied to each non-``None`` value before matching.
         case_insensitive: Compare string values ignoring case.
 
     """
 
-    model: ModelRef
     source: str
     lookup: str
     item_key: str | None = None
@@ -247,22 +245,29 @@ class SyncMapping[T: Model]:
     def many_to_many(self) -> list[tuple[str, ManyToMany]]:
         return list(self._specs(ManyToMany))
 
-    def related_model(self, ref: ModelRef) -> type[Model]:
-        """Resolve a :data:`ModelRef` used in this mapping to a model class."""
-        if ref == SELF:
-            return self.model
-        if isinstance(ref, str):
-            return apps.get_model(ref)
-        return ref
+    def related_model(self, name: str) -> type[Model]:
+        """Return the model the local relation field ``name`` points at."""
+        related = self.model._meta.get_field(name).related_model
+        if not isinstance(related, type):
+            raise ValueError(f"Invalid mapping '{self.name}': {name} is not a relation")
+        return related
 
     def validate(self) -> None:
-        """Check every local field and lookup named in the mapping exists. Call once apps are ready."""
+        """Check every field named in the mapping exists and has the right kind. Call once apps are ready.
+
+        A :class:`ForeignKey` must map a local foreign key or one-to-one field and a :class:`ManyToMany` a local
+        many-to-many field; their ``lookup`` must be a field of the related model.
+        """
         opts = self.model._meta
         try:
             opts.get_field(self.reference_id)
             for name, spec in self.fields.items():
-                opts.get_field(name)
-                if isinstance(spec, ForeignKey | ManyToMany):
-                    self.related_model(spec.model)._meta.get_field(spec.lookup)
+                local = opts.get_field(name)
+                if isinstance(spec, ForeignKey) and not isinstance(local, models.ForeignKey):
+                    raise ValueError(f"Invalid mapping '{self.name}': {name} is not a foreign key")
+                if isinstance(spec, ManyToMany) and not isinstance(local, models.ManyToManyField):
+                    raise ValueError(f"Invalid mapping '{self.name}': {name} is not a many-to-many field")
+                if isinstance(spec, ForeignKey | ManyToMany) and spec.lookup != "pk":
+                    self.related_model(name)._meta.get_field(spec.lookup)
         except FieldDoesNotExist as e:
             raise ValueError(f"Invalid mapping '{self.name}': {e}") from e

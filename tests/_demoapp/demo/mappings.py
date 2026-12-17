@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from hope_sync import SELF, Endpoint, Field, ForeignKey, ManyToMany, SyncMapping, copy_fields
+from hope_sync import Endpoint, Field, ForeignKey, ManyToMany, SyncMapping, copy_fields
 
 from .models import Branch, Category, Nation, Node, Project
 
@@ -40,9 +40,7 @@ def branches(**kwargs: Any) -> SyncMapping[Branch]:
             "title": "name",
             "short_code": Field("code", required=True),
             "active": Field(default=True),
-            "nations": ManyToMany(
-                Nation, source="countries", item_key="iso_code2", lookup="alpha2", case_insensitive=True
-            ),
+            "nations": ManyToMany(source="countries", item_key="iso_code2", lookup="alpha2", case_insensitive=True),
         },
         should_process=lambda record, options: bool(record.get("active", True)),
         **kwargs,
@@ -61,8 +59,8 @@ def projects(fields: dict[str, Any] | None = None, **kwargs: Any) -> SyncMapping
             **copy_fields("status"),
             "title": Field("name", required=True),
             "budget": Field("amount", transform=int),
-            "branch": ForeignKey(Branch, source="branch_code", lookup="short_code", required=True),
-            "category": ForeignKey("demo.Category", source="category", lookup="remote_ref"),
+            "branch": ForeignKey(source="branch_code", lookup="short_code", required=True),
+            "category": ForeignKey(source="category", lookup="remote_ref"),
         },
         **kwargs,
     )
@@ -77,7 +75,7 @@ def nodes(**kwargs: Any) -> SyncMapping[Node]:
         fields={
             "name": "name",
             "extras": Field(default={}),
-            "parent": ForeignKey(SELF, source="parent", lookup="remote_ref", deferred=True),
+            "parent": ForeignKey(source="parent", lookup="remote_ref", deferred=True),
         },
         **kwargs,
     )

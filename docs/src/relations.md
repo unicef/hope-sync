@@ -3,16 +3,19 @@
 ## Foreign keys
 
 ```python
-"country_office": ForeignKey(Office, source="business_area_code", lookup="code")
+"country_office": ForeignKey(source="business_area_code", lookup="code")
 ```
 
-The value of `record["business_area_code"]` is looked up as `Office.objects.get(code=value)`.
+`country_office` is a foreign key to `Office` on the local model, so the value of `record["business_area_code"]` is
+looked up as `Office.objects.get(code=value)`. The related model is always read from the local field
+(`_meta.get_field(name).related_model`), so a mapping never names it, and a relation to the model itself (a tree
+parent) needs nothing special. `SyncMapping.validate()` checks that a `ForeignKey` maps a local foreign key (or
+one-to-one) field, a `ManyToMany` a local many-to-many field, and that `lookup` exists on the related model.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `model` | | Related model: a class, `"app_label.Model"`, or `SELF`. |
 | `source` | | Remote key or dotted path. |
-| `lookup` | | Field of `model` the value is matched against. |
+| `lookup` | | Field of the related model the value is matched against. |
 | `transform` | `None` | Applied to the remote value first. Returning `None` means "empty". |
 | `required` | `False` | Absent key fails the record. |
 | `case_insensitive` | `False` | Match string values ignoring case. |
@@ -46,13 +49,13 @@ def last_segment(url: str) -> int | None:
     except ValueError:
         return None
 
-"project": ForeignKey(Project, source="project", lookup="reference_pk", transform=last_segment, required=True)
+"project": ForeignKey(source="project", lookup="reference_pk", transform=last_segment, required=True)
 ```
 
 ## Many-to-many
 
 ```python
-"countries": ManyToMany(Country, source="countries", item_key="iso_code2", lookup="iso_code2",
+"countries": ManyToMany(source="countries", item_key="iso_code2", lookup="iso_code2",
                         case_insensitive=True)
 ```
 
@@ -71,9 +74,7 @@ rows whose `iso_code2` is `AF` or `UA`.
 A link to a row that may arrive later in the same response, typically a parent in a tree, must be deferred:
 
 ```python
-from hope_sync import SELF
-
-"parent": ForeignKey(SELF, source="parent", lookup="hope_id", deferred=True)
+"parent": ForeignKey(source="parent", lookup="hope_id", deferred=True)
 ```
 
 Deferred links are collected while records are saved and applied at the end of the run, so records can come in

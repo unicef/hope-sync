@@ -18,7 +18,7 @@ def branch():
 
 
 def fk(**kwargs):
-    return ForeignKey(**{"model": Branch, "source": "code", "lookup": "short_code", **kwargs})
+    return ForeignKey(**{"source": "code", "lookup": "short_code", **kwargs})
 
 
 def resolver_for(**fields):
@@ -52,18 +52,18 @@ def test_fk_empty_value_of_not_nullable_field_errors(branch, record):
 
 @pytest.mark.parametrize("record", [{"category": None}, {"category": ""}, {}])
 def test_fk_empty_value_of_nullable_field_is_none(record):
-    spec = ForeignKey(Category, source="category", lookup="remote_ref")
+    spec = ForeignKey(source="category", lookup="remote_ref")
     assert resolver_for().resolve_fk("category", spec, record) is None
 
 
 def test_fk_unknown_value_of_nullable_field_errors():
-    spec = ForeignKey(Category, source="category", lookup="remote_ref")
+    spec = ForeignKey(source="category", lookup="remote_ref")
     with pytest.raises(ResolutionError, match="Category not found"):
         resolver_for().resolve_fk("category", spec, {"category": "gone"})
 
 
 def test_fk_value_the_lookup_cannot_hold_errors():
-    spec = ForeignKey(Category, source="category", lookup="pk")
+    spec = ForeignKey(source="category", lookup="pk")
     with pytest.raises(ResolutionError, match="Category not found"):
         resolver_for().resolve_fk("category", spec, {"category": "not-a-number"})
 
@@ -139,7 +139,7 @@ class TestManyToMany:
                 model=Branch,
                 endpoint=Endpoint("b"),
                 reference_id="remote_ref",
-                fields={"nations": ManyToMany(Nation, source="codes", lookup="alpha2", transform=str.upper)},
+                fields={"nations": ManyToMany(source="codes", lookup="alpha2", transform=str.upper)},
             )
         )
         resolver.set_many_to_many(branch, {"codes": ["af", None]})
