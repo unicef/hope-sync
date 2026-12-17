@@ -10,7 +10,7 @@
 looked up as `Office.objects.get(code=value)`. The related model is always read from the local field
 (`_meta.get_field(name).related_model`), so a mapping never names it, and a relation to the model itself (a tree
 parent) needs nothing special. `SyncMapping.validate()` checks that a `ForeignKey` maps a local foreign key (or
-one-to-one) field, a `ManyToMany` a local many-to-many field, and that `lookup` exists on the related model.
+one-to-one) field, a `ManyToMany` a many-to-many relation (forward, or reverse through `related_name`), and that `lookup` exists on the related model.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -63,6 +63,8 @@ def last_segment(url: str) -> int | None:
 With `record["countries"] == [{"iso_code2": "af"}, {"iso_code2": "UA"}]`, the office's countries are set to the
 rows whose `iso_code2` is `AF` or `UA`.
 
+- The relation can also be the reverse of a many-to-many field declared on the other model, under its
+  `related_name` (e.g. `"branches"` on `Nation` for `Branch.nations = ManyToManyField(Nation, related_name="branches")`).
 - Key absent from the record: the relation is left as it is.
 - `[]` or `None`: the relation is cleared. Anything else that is not a list (e.g. `{}`) raises `ResolutionError`, so
   an unexpected API response never removes existing links.

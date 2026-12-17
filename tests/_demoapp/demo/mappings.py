@@ -7,13 +7,13 @@ from hope_sync import Endpoint, Field, ForeignKey, ManyToMany, SyncMapping, copy
 from .models import Branch, Category, Nation, Node, Project
 
 
-def nations(**kwargs: Any) -> SyncMapping[Nation]:
+def nations(fields: dict[str, Any] | None = None, **kwargs: Any) -> SyncMapping[Nation]:
     return SyncMapping(
         name="nations",
         model=Nation,
         endpoint=Endpoint("nations", params={"format": "json"}, delta_param="updated_after"),
         reference_id="remote_ref",
-        fields={"name": "name", "alpha2": "iso_code2"},
+        fields=fields or {"name": "name", "alpha2": "iso_code2"},
         **kwargs,
     )
 

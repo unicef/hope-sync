@@ -1,6 +1,6 @@
 import pytest
 from demo import mappings
-from demo.models import Category, Nation, Node
+from demo.models import Branch, Category, Nation, Node
 
 from hope_sync import Endpoint, Field, ForeignKey, ManyToMany, SyncMapping, copy_fields, read
 
@@ -64,6 +64,18 @@ def test_related_model_is_read_from_the_model_field():
     assert mappings.nodes().related_model("parent") is Node  # relation to the model itself
     assert mappings.projects().related_model("category") is Category  # declared as "demo.Category"
     assert mappings.branches().related_model("nations") is Nation
+
+
+def test_reverse_many_to_many_is_valid():
+    mapping = SyncMapping(
+        name="n",
+        model=Nation,
+        endpoint=Endpoint("n"),
+        reference_id="remote_ref",
+        fields={"branches": ManyToMany(source="branches", lookup="short_code")},
+    )
+    mapping.validate()
+    assert mapping.related_model("branches") is Branch
 
 
 def test_related_model_of_a_plain_field():

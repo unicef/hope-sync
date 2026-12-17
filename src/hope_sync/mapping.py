@@ -134,7 +134,8 @@ class ManyToMany:
     ``None`` items are ignored. A value that matches no local row, or a non-dict item when ``item_key`` is set,
     raises :class:`~hope_sync.ResolutionError`, so the record is rolled back and counted as failed.
 
-    The related model is the one the local many-to-many field points at.
+    The related model is the one the many-to-many relation points at. The relation can be a field of the mapped model,
+    or the reverse of one declared on the other model with ``related_name`` (the mapping uses that name).
 
     Attributes:
         source: Remote key (or dotted path) holding the list.
@@ -255,8 +256,9 @@ class SyncMapping[T: Model]:
     def validate(self) -> None:
         """Check every field named in the mapping exists and has the right kind. Call once apps are ready.
 
-        A :class:`ForeignKey` must map a local foreign key or one-to-one field and a :class:`ManyToMany` a local
-        many-to-many field; their ``lookup`` must be a field of the related model.
+        A :class:`ForeignKey` must map a local foreign key or one-to-one field and a :class:`ManyToMany` a
+        many-to-many relation, forward or reverse (declared on the other model with ``related_name``); their
+        ``lookup`` must be a field of the related model.
         """
         opts = self.model._meta
         try:
@@ -265,7 +267,7 @@ class SyncMapping[T: Model]:
                 local = opts.get_field(name)
                 if isinstance(spec, ForeignKey) and not isinstance(local, models.ForeignKey):
                     raise ValueError(f"Invalid mapping '{self.name}': {name} is not a foreign key")
-                if isinstance(spec, ManyToMany) and not isinstance(local, models.ManyToManyField):
+                if isinstance(spec, ManyToMany) and not local.many_to_many:
                     raise ValueError(f"Invalid mapping '{self.name}': {name} is not a many-to-many field")
                 if isinstance(spec, ForeignKey | ManyToMany) and spec.lookup != "pk":
                     self.related_model(name)._meta.get_field(spec.lookup)

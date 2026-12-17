@@ -15,6 +15,7 @@ from hope_sync import (
     Endpoint,
     ForeignKey,
     InMemoryStore,
+    ManyToMany,
     SkipRecordError,
     SyncEngine,
     SyncError,
@@ -142,6 +143,20 @@ class TestRelations:
         )
         assert engine(client).run(mappings.branches())["add"] == 1
         assert list(Branch.objects.get().nations.values_list("alpha2", flat=True)) == ["AF"]
+
+    def test_reverse_many_to_many(self):
+        b1 = Branch.objects.create(remote_ref="b1", title="B1", short_code="AF01")
+        Branch.objects.create(remote_ref="b2", title="B2", short_code="UA01")
+        mapping = mappings.nations(
+            fields={
+                "name": "name",
+                "alpha2": "iso_code2",
+                "branches": ManyToMany(source="branches", lookup="short_code"),
+            }
+        )
+        client = FakeClient.single("nations", {**nation("n1", "AF"), "branches": ["AF01"]})
+        assert engine(client).run(mapping)["add"] == 1
+        assert list(Nation.objects.get(remote_ref="n1").branches.all()) == [b1]
 
     def test_deferred_parents_children_first(self):
         client = FakeClient.single(
