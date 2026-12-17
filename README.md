@@ -19,7 +19,7 @@ The library knows nothing about the models it fills. Every model and field name 
 pip install hope-sync
 ```
 
-Requires Python 3.13+ and Django 5.2+. Adding `hope_sync` to `INSTALLED_APPS` is not needed.
+Requires Python 3.13+ and Django 5.2 or 6.x (tested on 5.2, 6.0 and 6.1). Adding `hope_sync` to `INSTALLED_APPS` is not needed.
 
 ## Quick example
 
