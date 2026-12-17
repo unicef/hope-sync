@@ -66,13 +66,14 @@ def projects(fields: dict[str, Any] | None = None, **kwargs: Any) -> SyncMapping
     )
 
 
-def nodes(**kwargs: Any) -> SyncMapping[Node]:
+def nodes(fields: dict[str, Any] | None = None, **kwargs: Any) -> SyncMapping[Node]:
     return SyncMapping(
         name="nodes",
         model=Node,
         endpoint=Endpoint("nodes"),
         reference_id="remote_ref",
-        fields={
+        fields=fields
+        or {
             "name": "name",
             "extras": Field(default={}),
             "parent": ForeignKey(source="parent", lookup="remote_ref", deferred=True),

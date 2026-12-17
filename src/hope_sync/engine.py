@@ -98,15 +98,15 @@ class SyncEngine:
     ) -> Stats:
         """Sync one mapping.
 
-        For each record: skip it if it has no remote id or ``should_process`` rejects it; otherwise, in
-        one transaction, resolve its field values, call ``prepare``, upsert the row on ``reference_id``,
-        set its many-to-many fields, then call ``m2m_hook`` and ``post_process``. A :class:`SkipRecordError`
-        skips the record (logged); a ``record_errors`` exception is collected.
+        For each record: skip it if ``should_process`` rejects it; fail it if it has no remote id; otherwise,
+        in one transaction, resolve its field values and deferred references, call ``prepare``, upsert the row
+        on ``reference_id``, set its many-to-many fields, then call ``m2m_hook`` and ``post_process``. A
+        :class:`SkipRecordError` skips the record (logged); a ``record_errors`` exception is collected.
 
         After the loop, if any error was collected, ``error_class`` is raised and the sync is not
-        registered. Otherwise deferred links are resolved; if one cannot be resolved, the resolvable links
-        are kept, ``error_class`` is raised and the sync is not registered. Otherwise ``post_sync`` is called
-        and the sync is registered in the store.
+        registered. Otherwise deferred links are resolved and ``post_sync`` is called, in one transaction:
+        if a deferred link cannot be resolved, both are rolled back (the records stay saved), ``error_class``
+        is raised and the sync is not registered. Otherwise the sync is registered in the store.
 
         The checkpoint registered is the time the run started, taken under the lock before anything is
         fetched, so a remote change made while the run is in progress is fetched again by the next delta
@@ -134,14 +134,15 @@ class SyncEngine:
             if stats["errors"]:
                 raise self.error_class("\n".join(stats["errors"]))
             try:
-                resolver.resolve_deferred()
+                with transaction.atomic():
+                    resolver.resolve_deferred()
+                    if mapping.post_sync is not None:
+                        mapping.post_sync(stats)
             except ResolutionError as e:
                 error = format_msg("DEFERRED_LINK_FAILURE", entity=model_name, error=str(e))
                 stats["errors"].append(error)
                 logger.error(error)  # noqa: TRY400
                 raise self.error_class(error) from e
-            if mapping.post_sync is not None:
-                mapping.post_sync(stats)
             self.store.register_sync(model, at=started)
             logger.info(format_msg("SYNC_COMPLETE", entity=model_name, result=stats, errors_count=0))
         return stats
@@ -149,14 +150,18 @@ class SyncEngine:
     def _sync_record(
         self, mapping: SyncMapping[Any], record: Record, resolver: Resolver, options: Options, stats: Stats
     ) -> None:
-        if not (reference := record.get(mapping.remote_id)):
-            logger.warning(format_msg("RECORD_MISSING_REFERENCE_ID", remote_id=mapping.remote_id, record=record))
-            return
         if mapping.should_process is not None and not mapping.should_process(record, options):
+            return
+        if not (reference := record.get(mapping.remote_id)):
+            # the record itself is not logged: it may hold personal data
+            error = format_msg("RECORD_MISSING_REFERENCE_ID", remote_id=mapping.remote_id)
+            stats["errors"].append(error)
+            logger.error(error)
             return
         try:
             with transaction.atomic():
                 defaults = resolver.resolve_values(record)
+                deferred = resolver.deferred_values(record)
                 if mapping.prepare is not None:
                     defaults = mapping.prepare(record, defaults)
                 instance, created = mapping.model._default_manager.update_or_create(
@@ -176,7 +181,7 @@ class SyncEngine:
             logger.error(error)  # noqa: TRY400
         else:
             stats["add" if created else "upd"] += 1
-            resolver.defer(reference, record)
+            resolver.defer(reference, deferred)
 
     def run_many(
         self,

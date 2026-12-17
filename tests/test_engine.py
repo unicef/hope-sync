@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from hope_sync import (
     Endpoint,
+    ForeignKey,
     InMemoryStore,
     SkipRecordError,
     SyncEngine,
@@ -59,11 +60,19 @@ class TestUpsert:
         engine(FakeClient.single("nations", nation("n1", "AF"))).run(mappings.nations(), stats=stats)
         assert stats == {"errors": [], "add": 1, "upd": 0, "skip": 0}
 
-    def test_record_without_id_is_skipped(self, caplog):
-        client = FakeClient.single("nations", {"iso_code2": "AF", "name": "A"}, nation("n2", "UA"))
-        with caplog.at_level(logging.INFO, logger="hope_sync"):
-            assert engine(client).run(mappings.nations())["add"] == 1
-        assert "Skipping record due to missing 'id'" in caplog.text
+    def test_record_without_id_fails_the_run(self, caplog):
+        store = InMemoryStore()
+        client = FakeClient.single("nations", {"iso_code2": "AF", "name": "secret"}, nation("n2", "UA"))
+        with caplog.at_level(logging.INFO, logger="hope_sync"), pytest.raises(SyncError, match="without 'id'"):
+            engine(client, store=store).run(mappings.nations())
+        assert Nation.objects.filter(remote_ref="n2").exists()
+        assert store.last_sync(Nation) is None
+        assert "secret" not in caplog.text  # the record is not logged
+
+    def test_record_rejected_by_should_process_needs_no_id(self):
+        client = FakeClient.single("nations", {"iso_code2": "AF"}, nation("n2", "UA"))
+        mapping = mappings.nations(should_process=lambda record, options: "id" in record)
+        assert engine(client).run(mapping)["add"] == 1
 
     def test_custom_remote_id(self):
         client = FakeClient.single("nations", {"uuid": "u1", "iso_code2": "AF", "name": "A"})
@@ -155,7 +164,7 @@ class TestRelations:
         leaf = Node.objects.get(remote_ref="leaf")
         assert (leaf.name, leaf.parent) == ("renamed", None)
 
-    def test_missing_deferred_parent_fails_run_after_saving_the_rest(self):
+    def test_missing_deferred_parent_rolls_back_links_and_post_sync(self):
         store = InMemoryStore()
         calls = []
         client = FakeClient.single(
@@ -167,9 +176,22 @@ class TestRelations:
         expected = r"Failed to set deferred links of 'node':\n'orphan': parent: Node not found"
         with pytest.raises(SyncError, match=expected):
             engine(client, store=store).run(mappings.nodes(post_sync=calls.append))
-        assert Node.objects.get(remote_ref="leaf").parent.remote_ref == "root"
+        assert Node.objects.count() == 3  # the records stay saved
+        assert Node.objects.get(remote_ref="leaf").parent is None  # the resolvable link was rolled back
         assert calls == []
         assert store.last_sync(Node) is None
+
+    def test_failing_deferred_transform_fails_the_record(self):
+        def boom(value):
+            raise ValueError("bad parent")
+
+        parent = ForeignKey(source="parent", lookup="remote_ref", deferred=True, transform=boom)
+        records = {"id": "root", "name": "root"}, {"id": "leaf", "name": "leaf", "parent": "x"}
+        client = FakeClient.single("nodes", *records)
+        fields = {"name": "name", "parent": parent}
+        with pytest.raises(SyncError, match="'leaf': bad parent"):
+            engine(client).run(mappings.nodes(fields=fields))
+        assert list(Node.objects.values_list("remote_ref", flat=True)) == ["root"]
 
 
 class TestHooks:

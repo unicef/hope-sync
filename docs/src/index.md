@@ -29,15 +29,15 @@ For one mapping, `SyncEngine.run()`:
    sync date from the store. This happens under the lock, so a run that waited reads the checkpoint the previous
    run just wrote.
 3. For each record from the client:
-    - skips it (with a warning) if it has no remote id, or silently if `should_process` returns false;
-    - in one transaction: builds the field values and resolves the foreign keys (a reference that cannot be
-      resolved fails the record, see [Relations](relations.md)), calls `prepare`, runs `update_or_create` on
+    - skips it silently if `should_process` returns false, and fails it if it has no remote id;
+    - in one transaction: builds the field values, resolves the foreign keys (a reference that cannot be
+      resolved fails the record, see [Relations](relations.md)) and reads the deferred references, calls `prepare`, runs `update_or_create` on
       `reference_id`, sets many-to-many fields, calls `m2m_hook` and `post_process`;
     - counts it as added, updated or skipped, or records the error.
 4. If any record failed, raises `SyncError` with all messages. The sync is not registered, so the next delta
    sync fetches those records again.
-5. Otherwise sets the deferred links (e.g. tree parents); if one cannot be resolved, the run fails as in step 4.
-   Then calls `post_sync` and registers the sync in the store with the start time from step 1. A remote change made while the run was in progress is newer than that time,
+5. Otherwise, in one transaction, sets the deferred links (e.g. tree parents) and calls `post_sync`; if a link cannot
+   be resolved, both are rolled back and the run fails as in step 4. Then registers the sync in the store with the start time from step 1. A remote change made while the run was in progress is newer than that time,
    so the next delta sync fetches it.
 
 ## Next

@@ -5,7 +5,7 @@ from typing import Any, Final, Literal, Protocol
 
 MESSAGES: Final[dict[str, str]] = {
     "DEFERRED_LINK_FAILURE": "Failed to set deferred links of '{entity}':\n{error}",
-    "RECORD_MISSING_REFERENCE_ID": "Skipping record due to missing '{remote_id}': {record}",
+    "RECORD_MISSING_REFERENCE_ID": "Record without '{remote_id}' cannot be synced",
     "RECORD_SKIPPED": "Skipped record '{reference_id_val}': {error}",
     "RECORD_SYNC_FAILURE": "Failed to sync DB record '{reference_id_val}': {error}",
     "REMOTE_API_FAILURE": "API Error fetching '{path}': {error}",
@@ -33,14 +33,20 @@ class Writable(Protocol):
 @contextmanager
 def log_to(
     out: Writable,
-    logger_name: str = "root",
+    logger_name: str = "hope_sync",
     level: Literal[0, 10, 20, 30, 40, 50] = logging.INFO,
     log_format: str = "%(levelname)s %(message)s",
 ) -> Iterator[None]:
-    """Temporarily send the logs of ``logger_name`` to ``out`` instead of its usual handlers."""
+    """Temporarily send the logs of ``logger_name`` to ``out`` instead of its usual handlers.
+
+    By default only this library's logger (``"hope_sync"``) is redirected, and its records are not passed on to the
+    parent loggers meanwhile; the rest of the application's logging is untouched. Pass ``"root"`` to capture
+    everything, e.g. in a management command.
+    """
     logger = logging.getLogger(logger_name)
     handlers_backup = tuple(logger.handlers)
     level_backup = logger.level
+    propagate_backup = logger.propagate
 
     for existing in handlers_backup:
         logger.removeHandler(existing)
@@ -50,6 +56,7 @@ def log_to(
     handler.setLevel(level)
     logger.addHandler(handler)
     logger.setLevel(level)
+    logger.propagate = False
 
     try:
         yield None
@@ -58,3 +65,4 @@ def log_to(
         for existing in handlers_backup:
             logger.addHandler(existing)
         logger.setLevel(level_backup)
+        logger.propagate = propagate_backup

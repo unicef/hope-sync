@@ -25,7 +25,8 @@ one-to-one) field, a `ManyToMany` a local many-to-many field, and that `lookup` 
 
 The same rules apply to regular and deferred foreign keys:
 
-- **A non-empty value that matches no row** raises `ResolutionError`. The record fails (a deferred link fails the
+- **A non-empty value that matches no row, or several rows** (e.g. `AF` and `af` with `case_insensitive`), raises
+  `ResolutionError`. A value the lookup field cannot hold (e.g. `"abc"` for an integer) matches no row. The record fails (a deferred link fails the
   run), the run raises at the end and is not registered, so the next delta sync fetches the records again.
 - **An empty value** (key absent, `None`, `""`, or `transform` returning `None`) sets the key to `None` if the local
   field is nullable (`null=True`), and raises `ResolutionError` otherwise.
@@ -63,10 +64,12 @@ With `record["countries"] == [{"iso_code2": "af"}, {"iso_code2": "UA"}]`, the of
 rows whose `iso_code2` is `AF` or `UA`.
 
 - Key absent from the record: the relation is left as it is.
-- Empty list or `None`: the relation is cleared.
-- `None` items (or dicts without `item_key`) are ignored.
-- A value that matches no row, or a non-dict item when `item_key` is set, raises `ResolutionError`: the record is
-  rolled back and counted as failed, so a record never ends up with only part of its links.
+- `[]` or `None`: the relation is cleared. Anything else that is not a list (e.g. `{}`) raises `ResolutionError`, so
+  an unexpected API response never removes existing links.
+- `None` values are ignored.
+- A value that matches no row or several rows, or an item that is not a dict with `item_key` when `item_key` is set
+  (e.g. the remote renamed the key), raises `ResolutionError`: the record is rolled back and counted as failed, so
+  a record never ends up with only part of its links.
 - The related table is read once per run into an index. Rows created later in the same run are not seen.
 
 ## Deferred links and trees
@@ -77,14 +80,16 @@ A link to a row that may arrive later in the same response, typically a parent i
 "parent": ForeignKey(source="parent", lookup="hope_id", deferred=True)
 ```
 
-Deferred links are collected while records are saved and applied at the end of the run, so records can come in
-any order. For each field the resolver reads all the records in one query and all the related rows in one query,
+The deferred values are read (and `transform`ed) inside each record's transaction, so a failing `transform` fails
+that record. The links are applied at the end of the run, so records can come in any order. For each field the resolver reads all the records in one query and all the related rows in one query,
 then saves the links with a batched `bulk_update`.
 
 - `deferred=True` changes only *when* the link is set, not the rules above. An empty parent clears the link (or
   fails if the field is not nullable).
-- If a record or a non-empty parent is not found, the links that can be set are saved first; then the run fails
-  with every problem listed and is not registered. `post_sync` is not called.
+- Deferred links and `post_sync` run in one transaction. If a record or a non-empty parent is not found (or is
+  ambiguous), all deferred links of the run are rolled back and `post_sync` does not run, so a tree is never left
+  half-updated; the records themselves stay saved. The run fails with every problem listed and is not registered,
+  so the next delta sync fetches the records again.
 
 Rebuild derived data, such as MPTT tree fields, in `post_sync`:
 

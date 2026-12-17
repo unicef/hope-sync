@@ -1,8 +1,8 @@
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any, Final
 
-from django.core.exceptions import ObjectDoesNotExist, ValidationError
+from django.core.exceptions import MultipleObjectsReturned, ObjectDoesNotExist, ValidationError
 from django.db.models import Field as ModelField
 from django.db.models import Model
 from django.db.models.functions import Lower
@@ -15,8 +15,23 @@ BULK_UPDATE_BATCH_SIZE: Final = 1000
 _CI_KEY: Final = "_hope_sync_key"
 
 
+_AMBIGUOUS: Final = object()
+"""Index entry for a key that matches several rows."""
+
+
 def _norm(value: Any, case_insensitive: bool) -> Any:
     return value.lower() if case_insensitive and isinstance(value, str) else value
+
+
+def _build_index(pairs: Iterable[tuple[Any, Any]], case_insensitive: bool) -> dict[Any, Any]:
+    """Map each lookup value to its row (or pk); NULL values are left out, duplicates map to ``_AMBIGUOUS``."""
+    index: dict[Any, Any] = {}
+    for value, item in pairs:
+        if value is None:
+            continue
+        key = _norm(value, case_insensitive)
+        index[key] = _AMBIGUOUS if key in index else item
+    return index
 
 
 class Resolver:
@@ -53,6 +68,20 @@ class Resolver:
                 return None
         return _norm(value, case_insensitive)
 
+    def _find(self, name: str, lookup: str, index: Mapping[Any, Any], value: Any, case_insensitive: bool) -> Any:
+        """Return the entry of ``index`` for ``value``, or ``None`` if there is none.
+
+        Raises:
+            ResolutionError: several rows match ``value``.
+
+        """
+        model = self.mapping.related_model(name)
+        if (key := self._key(model, lookup, value, case_insensitive)) is None:
+            return None
+        if (found := index.get(key)) is _AMBIGUOUS:
+            raise ResolutionError(f"{name}: several {model._meta.object_name} rows match ({lookup}={value!r})")
+        return found
+
     def _link(self, name: str, spec: ForeignKey, value: Any, related: Model | None) -> Model | None:
         """Apply the resolution rules to the row found (or not) for ``value``; shared by regular and deferred keys."""
         if value is None:
@@ -68,7 +97,8 @@ class Resolver:
         """Return the related row for ``record``, or ``None`` for an empty value of a nullable field.
 
         Raises:
-            ResolutionError: no row matches the value, or the value is empty and the field is not nullable.
+            ResolutionError: no row or several rows match the value, or the value is empty and the field is not
+                nullable.
             KeyError: the key is absent and ``spec.required``.
 
         """
@@ -80,6 +110,10 @@ class Resolver:
                 related = model._default_manager.get(**{lookup: value})
             except (ObjectDoesNotExist, ValidationError, ValueError):
                 related = None
+            except MultipleObjectsReturned as e:
+                raise ResolutionError(
+                    f"{name}: several {model._meta.object_name} rows match ({spec.lookup}={value!r})"
+                ) from e
         return self._link(name, spec, value, related)
 
     def resolve_values(self, record: Record) -> dict[str, Any]:
@@ -92,10 +126,9 @@ class Resolver:
     def _index(self, name: str, spec: ManyToMany) -> dict[Any, Any]:
         if name not in self._indexes:
             model = self.mapping.related_model(name)
-            self._indexes[name] = {
-                _norm(value, spec.case_insensitive): pk
-                for value, pk in model._default_manager.values_list(spec.lookup, "pk")
-            }
+            self._indexes[name] = _build_index(
+                model._default_manager.values_list(spec.lookup, "pk"), spec.case_insensitive
+            )
         return self._indexes[name]
 
     def _many_to_many_pks(self, name: str, spec: ManyToMany, items: Iterable[Any]) -> set[Any]:
@@ -105,15 +138,14 @@ class Resolver:
         for item in items:
             value = item
             if spec.item_key is not None:
-                if not isinstance(item, dict):
-                    missing.append(item)
-                    continue
-                value = item.get(spec.item_key)
+                if not isinstance(item, dict) or spec.item_key not in item:
+                    raise ResolutionError(f"{name}: expected an object with '{spec.item_key}', got {item!r}")
+                value = item[spec.item_key]
             if value is not None and spec.transform is not None:
                 value = spec.transform(value)
             if value is None:
                 continue
-            if (pk := index.get(self._key(model, spec.lookup, value, spec.case_insensitive))) is None:
+            if (pk := self._find(name, spec.lookup, index, value, spec.case_insensitive)) is None:
                 missing.append(value)
             else:
                 pks.add(pk)
@@ -124,9 +156,11 @@ class Resolver:
     def set_many_to_many(self, instance: Model, record: Record) -> None:
         """Set every many-to-many field of ``instance`` from ``record``.
 
+        A key absent from the record leaves the relation as it is; ``None`` or an empty list clears it.
+
         Raises:
-            ResolutionError: an item matches no row, or is not a dict while ``item_key`` is set. Nothing is set
-                for that field.
+            ResolutionError: the value is not a list, an item matches no row or several rows, or an item is not a
+                dict with ``item_key`` while ``item_key`` is set. Nothing is set for that field.
 
         """
         for name, spec in self.mapping.many_to_many:
@@ -134,15 +168,24 @@ class Resolver:
             if (raw := read(record, spec.source, default=marker)) is marker:
                 continue
             manager = getattr(instance, name)
-            if not raw:
+            if raw is None or (isinstance(raw, list | tuple) and not raw):
                 manager.clear()
                 continue
+            if not isinstance(raw, list | tuple):
+                raise ResolutionError(f"{name}: expected a list, got {type(raw).__name__}")
             manager.set(self._many_to_many_pks(name, spec, raw))
 
-    def defer(self, reference: Any, record: Record) -> None:
-        """Remember the deferred links of a saved record, to be applied by :meth:`resolve_deferred`."""
-        for name, spec in self.mapping.deferred:
-            self._pending[name].append((reference, self._remote_value(spec, record)))
+    def deferred_values(self, record: Record) -> dict[str, Any]:
+        """Read and transform the deferred references of ``record``, field name -> value.
+
+        Called inside the record's transaction, so a failing ``transform`` fails the record.
+        """
+        return {name: self._remote_value(spec, record) for name, spec in self.mapping.deferred}
+
+    def defer(self, reference: Any, values: Mapping[str, Any]) -> None:
+        """Remember the deferred links of a saved record (from :meth:`deferred_values`) for :meth:`resolve_deferred`."""
+        for name, value in values.items():
+            self._pending[name].append((reference, value))
 
     def _related_rows(self, model: type[Model], spec: ForeignKey, values: Iterable[Any]) -> dict[Any, Model]:
         """Rows of ``model`` matching any of ``values``, in one query, keyed like :meth:`_key`."""
@@ -154,16 +197,17 @@ class Resolver:
             rows = manager.annotate(**{_CI_KEY: Lower(spec.lookup)}).filter(**{f"{_CI_KEY}__in": keys})
         else:
             rows = manager.filter(**{f"{spec.lookup}__in": keys})
-        return {_norm(getattr(row, spec.lookup), spec.case_insensitive): row for row in rows}
+        return _build_index(((getattr(row, spec.lookup), row) for row in rows), spec.case_insensitive)
 
     def resolve_deferred(self) -> None:
         """Apply the remembered deferred links.
 
         Per field: one query for the records, one for the related rows and a batched ``bulk_update``.
 
-        The links that can be resolved are saved first. Then, if a record or a non-empty reference was not found,
-        or an empty reference points at a non-nullable field, :class:`ResolutionError` is raised with every problem,
-        so the run fails and is not registered; the next delta sync fetches the records again.
+        If a record or a non-empty reference was not found, a reference matches several rows, or an empty reference
+        points at a non-nullable field, :class:`ResolutionError` is raised with every problem, after the other links
+        are written. The engine calls this in a transaction with ``post_sync``, so then nothing is kept, and the
+        run fails and is not registered; the next delta sync fetches the records again.
         """
         owner = self.mapping.model
         reference_id = self.mapping.reference_id
@@ -184,10 +228,10 @@ class Resolver:
                 if instance is None:
                     errors.append(f"{owner._meta.object_name} '{reference}' not found to set '{name}'")
                     continue
-                related = None
-                if value is not None:
-                    related = related_rows.get(self._key(target, spec.lookup, value, spec.case_insensitive))
                 try:
+                    related = None
+                    if value is not None:
+                        related = self._find(name, spec.lookup, related_rows, value, spec.case_insensitive)
                     setattr(instance, name, self._link(name, spec, value, related))
                 except ResolutionError as e:
                     errors.append(f"'{reference}': {e}")

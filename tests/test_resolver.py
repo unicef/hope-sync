@@ -68,6 +68,18 @@ def test_fk_value_the_lookup_cannot_hold_errors():
         resolver_for().resolve_fk("category", spec, {"category": "not-a-number"})
 
 
+def test_fk_ambiguous_value_errors():
+    Branch.objects.create(remote_ref="b1", title="B", short_code="AF01")
+    Branch.objects.create(remote_ref="b2", title="b", short_code="af01")
+    with pytest.raises(ResolutionError, match=r"branch: several Branch rows match \(short_code='Af01'\)"):
+        resolver_for().resolve_fk("branch", fk(case_insensitive=True), {"code": "Af01"})
+
+
+def test_value_the_field_cannot_hold_never_matches_a_null_entry(branch):
+    # "abc" cannot be an id: it must not match a row whose lookup value is NULL
+    assert resolver_for()._find("branch", "id", {None: branch}, "abc", case_insensitive=False) is None
+
+
 def test_fk_required_key():
     with pytest.raises(KeyError):
         resolver_for().resolve_fk("branch", fk(required=True), {})
@@ -104,22 +116,32 @@ class TestManyToMany:
         return Resolver(mappings.branches())
 
     def test_set(self, branch, nations, resolver):
-        record = {"countries": [{"iso_code2": "af"}, {"iso_code2": "UA"}, {"x": 1}, {"iso_code2": None}]}
+        record = {"countries": [{"iso_code2": "af"}, {"iso_code2": "UA"}, {"iso_code2": None}]}
         resolver.set_many_to_many(branch, record)
         assert set(branch.nations.all()) == set(nations)
 
     @pytest.mark.parametrize(
-        ("items", "missing"),
+        ("value", "error"),
         [
-            ([{"iso_code2": "AF"}, {"iso_code2": "ZZ"}], "['ZZ']"),
-            ([{"iso_code2": "AF"}, "bad"], "['bad']"),
+            ([{"iso_code2": "AF"}, {"iso_code2": "ZZ"}], "nations: Nation not found (alpha2 in ['ZZ'])"),
+            ([{"iso_code2": "AF"}, "bad"], "nations: expected an object with 'iso_code2', got 'bad'"),
+            ([{"iso_code2": "AF"}, {"iso_code": "UA"}], "nations: expected an object with 'iso_code2', got {'iso"),
+            ({}, "nations: expected a list, got dict"),
+            ("AF", "nations: expected a list, got str"),
         ],
+        ids=["unknown", "not-a-dict", "renamed-key", "empty-dict", "string"],
     )
-    def test_unresolved_item_errors_and_leaves_relation(self, branch, nations, resolver, items, missing):
+    def test_unexpected_value_errors_and_leaves_relation(self, branch, nations, resolver, value, error):
         branch.nations.set(nations[1:])
-        with pytest.raises(ResolutionError, match=re.escape(f"nations: Nation not found (alpha2 in {missing})")):
-            resolver.set_many_to_many(branch, {"countries": items})
+        with pytest.raises(ResolutionError, match=re.escape(error)):
+            resolver.set_many_to_many(branch, {"countries": value})
         assert list(branch.nations.all()) == nations[1:]
+
+    def test_ambiguous_value_errors(self, branch):
+        Nation.objects.create(remote_ref="n1", name="A", alpha2="AF")
+        Nation.objects.create(remote_ref="n2", name="a", alpha2="af")
+        with pytest.raises(ResolutionError, match=r"nations: several Nation rows match \(alpha2='Af'\)"):
+            Resolver(mappings.branches()).set_many_to_many(branch, {"countries": [{"iso_code2": "Af"}]})
 
     def test_absent_key_leaves_relation(self, branch, nations, resolver):
         branch.nations.set(nations)
@@ -156,8 +178,8 @@ class TestDeferred:
         child = Node.objects.create(remote_ref="child", name="c")
         parent = Node.objects.create(remote_ref="root", name="r")
         resolver = Resolver(mappings.nodes())
-        resolver.defer("child", {"parent": "root"})
-        resolver.defer("root", {"parent": None})
+        resolver.defer("child", resolver.deferred_values({"parent": "root"}))
+        resolver.defer("root", resolver.deferred_values({"parent": None}))
         resolver.resolve_deferred()
         child.refresh_from_db()
         parent.refresh_from_db()
@@ -169,9 +191,9 @@ class TestDeferred:
         Node.objects.create(remote_ref="child", name="c")
         Node.objects.create(remote_ref="other", name="o")
         resolver = Resolver(mappings.nodes())
-        resolver.defer("ghost", {"parent": "root"})
-        resolver.defer("child", {"parent": "ghost-parent"})
-        resolver.defer("other", {"parent": "root"})
+        resolver.defer("ghost", resolver.deferred_values({"parent": "root"}))
+        resolver.defer("child", resolver.deferred_values({"parent": "ghost-parent"}))
+        resolver.defer("other", resolver.deferred_values({"parent": "root"}))
         with pytest.raises(ResolutionError) as e:
             resolver.resolve_deferred()
         assert "Node 'ghost' not found to set 'parent'" in str(e.value)
@@ -184,7 +206,7 @@ class TestDeferred:
         root = Node.objects.create(remote_ref="root", name="r")
         child = Node.objects.create(remote_ref="child", name="c", parent=root)
         resolver = Resolver(mappings.nodes())
-        resolver.defer("child", record)
+        resolver.defer("child", resolver.deferred_values(record))
         resolver.resolve_deferred()
         child.refresh_from_db()
         assert child.parent is None
@@ -192,7 +214,7 @@ class TestDeferred:
     def test_empty_reference_of_not_nullable_field_errors(self, branch):
         Project.objects.create(remote_ref="p1", title="P", status="x", branch=branch)
         resolver = resolver_for(branch=fk(deferred=True))
-        resolver.defer("p1", {"code": None})
+        resolver.defer("p1", resolver.deferred_values({"code": None}))
         with pytest.raises(ResolutionError, match="'p1': branch: empty reference"):
             resolver.resolve_deferred()
 
@@ -200,10 +222,20 @@ class TestDeferred:
         branch = Branch.objects.create(remote_ref="7", title="B", short_code="AF01")
         project = Project.objects.create(remote_ref="1", title="P", status="x", branch=branch)
         resolver = resolver_for(branch=fk(deferred=True, case_insensitive=True))
-        resolver.defer(1, {"code": "af01"})
+        resolver.defer(1, resolver.deferred_values({"code": "af01"}))
         resolver.resolve_deferred()
         project.refresh_from_db()
         assert project.branch == branch
+
+    def test_ambiguous_parent_errors(self):
+        Node.objects.create(remote_ref="ROOT", name="r1")
+        Node.objects.create(remote_ref="root", name="r2")
+        Node.objects.create(remote_ref="child", name="c")
+        spec = ForeignKey(source="parent", lookup="remote_ref", deferred=True, case_insensitive=True)
+        resolver = Resolver(mappings.nodes(fields={"name": "name", "parent": spec}))
+        resolver.defer("child", resolver.deferred_values({"parent": "Root"}))
+        with pytest.raises(ResolutionError, match=r"'child': parent: several Node rows match \(remote_ref='Root'\)"):
+            resolver.resolve_deferred()
 
     def test_queries_do_not_grow_with_records(self):
         def count(n):
@@ -211,7 +243,7 @@ class TestDeferred:
             Node.objects.bulk_create(Node(remote_ref=f"n{i}", name="n") for i in range(n + 1))
             resolver = Resolver(mappings.nodes())
             for i in range(1, n + 1):
-                resolver.defer(f"n{i}", {"parent": f"n{i - 1}"})
+                resolver.defer(f"n{i}", resolver.deferred_values({"parent": f"n{i - 1}"}))
             with CaptureQueriesContext(connection) as ctx:
                 resolver.resolve_deferred()
             return len(ctx.captured_queries)
@@ -226,6 +258,6 @@ class TestDeferred:
     def test_value_the_lookup_cannot_hold_errors(self, branch, lookup):
         Project.objects.create(remote_ref="p1", title="P", status="x", branch=branch)
         resolver = resolver_for(branch=fk(lookup=lookup, deferred=True))
-        resolver.defer("p1", {"code": "not-a-number"})
+        resolver.defer("p1", resolver.deferred_values({"code": "not-a-number"}))
         with pytest.raises(ResolutionError, match=rf"'p1': branch: Branch not found \({lookup}='not-a-number'\)"):
             resolver.resolve_deferred()

@@ -44,6 +44,11 @@ run wrote.
 The library ships `NullStore` (the default; remembers nothing) and `InMemoryStore` (for tests). Applications
 implement their own on top of their bookkeeping table.
 
+The library keeps one checkpoint per model. If the application syncs subsets of a model on their own, e.g. the
+programmes of one office at a time with `should_process` and an option, its store must keep a **separate checkpoint
+for each subset** (and the subset must be part of the delta request). Otherwise syncing office A advances the shared
+checkpoint past changes made in office B, and the next delta sync of office B misses them.
+
 ## Errors
 
 | Situation | Result |
@@ -53,7 +58,8 @@ implement their own on top of their bookkeeping table.
 | `SkipRecordError` while building or saving a record | Warning logged, counted in `stats["skip"]`. |
 | One of `record_errors` while building or saving a record | Transaction rolled back, error collected, next record processed. |
 | Any collected error at the end | `error_class` raised with all messages; deferred links, `post_sync` and registration skipped. |
-| A deferred link cannot be resolved | Resolvable links saved, error added to `stats["errors"]`, `error_class` raised; `post_sync` and registration skipped. |
+| Record without a remote id | Error collected (the record itself is not logged), next record processed. |
+| A deferred link cannot be resolved | All deferred links and `post_sync` rolled back, error added to `stats["errors"]`, `error_class` raised; registration skipped. |
 
 `record_errors` defaults to `DEFAULT_RECORD_ERRORS`: `DatabaseError`, `KeyError`, `AttributeError`, `ValueError`,
 `TypeError` and `ResolutionError`.
@@ -89,10 +95,13 @@ Mappings with no dependency between them keep registration order. A cycle raises
 
 ## Logging
 
-Messages go to the `hope_sync.engine` and `hope_sync.resolver` loggers. `log_to(stream)` temporarily sends a
-logger's output to a stream, e.g. a management command's `stdout`:
+Messages go to the `hope_sync.engine` and `hope_sync.resolver` loggers. `log_to(stream)` temporarily sends the
+`hope_sync` logger's output to a stream, e.g. a management command's `stdout`, and stops passing it to the parent
+loggers meanwhile; the rest of the application's logging is untouched:
 
 ```python
 with log_to(self.stdout):
     engine.run_many(registry.ordered())
 ```
+
+Pass another logger name to capture more, e.g. `log_to(self.stdout, "root")` for everything.
