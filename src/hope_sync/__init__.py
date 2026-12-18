@@ -1,4 +1,4 @@
-from .engine import DEFAULT_RECORD_ERRORS, SyncEngine, cache_lock
+from .engine import DEFAULT_RECORD_ERRORS, SyncEngine, cache_lock, no_lock
 from .exceptions import ResolutionError, SkipRecordError, SyncError
 from .logs import format_msg, log_to
 from .mapping import MISSING, Endpoint, Field, ForeignKey, ManyToMany, SyncMapping, copy_fields, read
@@ -35,5 +35,6 @@ __all__ = [
     "format_msg",
     "log_to",
     "new_stats",
+    "no_lock",
     "read",
 ]

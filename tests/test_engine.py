@@ -8,6 +8,7 @@ from demo import mappings
 from demo.clients import FakeClient, FakeRemoteError
 from demo.models import Branch, Category, Nation, Node, Project
 
+from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
 from django.utils import timezone
 
@@ -20,6 +21,8 @@ from hope_sync import (
     SyncEngine,
     SyncError,
     cache_lock,
+    new_stats,
+    no_lock,
 )
 
 pytestmark = pytest.mark.django_db
@@ -31,6 +34,7 @@ class CustomSyncError(SyncError):
 
 def engine(client, **kwargs):
     kwargs.setdefault("store", InMemoryStore())
+    kwargs.setdefault("lock", no_lock)  # the test cache (LocMem) has no lock()
     return SyncEngine(client, remote_errors=(FakeRemoteError,), **kwargs)
 
 
@@ -224,6 +228,27 @@ class TestHooks:
         engine(client).run(mapping)
         assert calls == [("m2m", 1, "b1"), ("post", "b1", True), ("sync", 1)]
 
+    @pytest.mark.parametrize("hook", ["prepare", "m2m_hook", "post_process"])
+    def test_sync_error_from_a_hook_fails_only_the_record(self, hook):
+        class CustomSyncError(SyncError):
+            pass
+
+        def fail_n1(*args):
+            if any(
+                getattr(arg, "remote_ref", None) == "n1" or (isinstance(arg, dict) and arg.get("id") == "n1")
+                for arg in args
+            ):
+                raise CustomSyncError("type mismatch")
+            return args[1] if hook == "prepare" else None
+
+        client = FakeClient.single("nations", nation("n1", "AF"), nation("n2", "UA"))
+        stats = new_stats()
+        with pytest.raises(CustomSyncError, match="'n1': type mismatch"):
+            engine(client, error_class=CustomSyncError).run(mappings.nations(**{hook: fail_n1}), stats=stats)
+        assert list(Nation.objects.values_list("remote_ref", flat=True)) == ["n2"]
+        assert stats["add"] == 1
+        assert len(stats["errors"]) == 1
+
     def test_post_process_skip_rolls_back_record(self):
         def skip(instance, created):
             raise SkipRecordError("not wanted")
@@ -261,7 +286,7 @@ class TestErrors:
     def test_unlisted_remote_error_propagates(self):
         client = FakeClient({"nations": [[nation("n1", "AF")]]}, fail_after=0)
         with pytest.raises(FakeRemoteError):
-            SyncEngine(client).run(mappings.nations())
+            SyncEngine(client, lock=no_lock).run(mappings.nations())
 
     def test_deferred_and_post_sync_skipped_on_error(self):
         calls = []
@@ -372,8 +397,18 @@ class TestLocking:
         monkeypatch.setattr(engine_module, "cache", Cache())
         assert cache_lock("k") == "lock:k"
 
-    def test_cache_lock_without_backend_lock(self):
-        with cache_lock("k"):
+    def test_cache_lock_without_backend_lock_raises(self):
+        with pytest.raises(ImproperlyConfigured, match="LocMemCache has no lock()"):
+            cache_lock("k")
+
+    def test_default_lock_needs_a_backend_lock(self):
+        client = FakeClient.single("nations", nation("n1", "AF"))
+        with pytest.raises(ImproperlyConfigured):
+            SyncEngine(client).run(mappings.nations())
+        assert not Nation.objects.exists()
+
+    def test_no_lock(self):
+        with no_lock("k"):
             pass
 
 

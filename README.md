@@ -57,7 +57,9 @@ stats = engine.run_many(registry.ordered(), delta=True)
 ```
 
 `MyClient` is any object with `get(path, params) -> Iterable[dict]` that follows pagination itself.
-`MySyncStore` remembers when each model was last synced. See the [documentation](https://unicef.github.io/hope-sync/).
+`MySyncStore` remembers when each model was last synced. Runs of the same model are locked through the cache, so
+the default cache backend needs `lock()` (django-redis, python-redis-lock); otherwise pass `lock=`. See the
+[documentation](https://unicef.github.io/hope-sync/).
 
 ## Development
 

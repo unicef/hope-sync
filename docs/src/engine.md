@@ -57,6 +57,7 @@ checkpoint past changes made in office B, and the next delta sync of office B mi
 | Client raises anything else | Propagates unchanged. |
 | `SkipRecordError` while building or saving a record | Warning logged, counted in `stats["skip"]`. |
 | One of `record_errors` while building or saving a record | Transaction rolled back, error collected, next record processed. |
+| `SyncError` (e.g. `error_class`) raised by a hook | Same as `record_errors`: only that record fails. |
 | Any collected error at the end | `error_class` raised with all messages; deferred links, `post_sync` and registration skipped. |
 | Record without a remote id | Error collected (the record itself is not logged), next record processed. |
 | A deferred link cannot be resolved | All deferred links and `post_sync` rolled back, error added to `stats["errors"]`, `error_class` raised; registration skipped. |
@@ -76,9 +77,19 @@ existing dict.
 
 ## Locking
 
-The engine holds `lock(f"{lock_prefix}:{model_name}")` for the whole run. The default, `cache_lock`, uses
-`django.core.cache.cache.lock` when the backend provides it (django-redis does) and does not lock otherwise.
-Pass any `Callable[[str], ContextManager]` to use something else.
+The engine holds `lock(f"{lock_prefix}:{model_name}")` for the whole run, so two runs of the same model never
+overlap. The default, `cache_lock`, uses `django.core.cache.cache.lock`, which django-redis and python-redis-lock
+provide. If the default cache backend has no `lock()` (Django's LocMem, Memcached or `RedisCache`), it raises
+`ImproperlyConfigured` instead of running unlocked.
+
+Pass any `Callable[[str], ContextManager]` as `lock` to use something else, or `no_lock` to run without a lock on
+purpose, e.g. in tests:
+
+```python
+from hope_sync import SyncEngine, no_lock
+
+engine = SyncEngine(client, store, lock=no_lock)
+```
 
 ## Ordering
 

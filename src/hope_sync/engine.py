@@ -3,7 +3,8 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, nullcontext
 from typing import Any, Final
 
-from django.core.cache import cache
+from django.core.cache import DEFAULT_CACHE_ALIAS, cache, caches
+from django.core.exceptions import ImproperlyConfigured
 from django.db import DatabaseError, transaction
 from django.utils import timezone
 
@@ -30,9 +31,28 @@ DEFAULT_RECORD_ERRORS: Final[tuple[type[Exception], ...]] = (
 
 
 def cache_lock(key: str) -> AbstractContextManager[Any]:
-    """Lock with ``cache.lock`` when the cache backend has one (e.g. django-redis); otherwise do not lock."""
+    """Lock with ``cache.lock`` (e.g. django-redis, python-redis-lock).
+
+    Raises:
+        ImproperlyConfigured: the default cache backend has no ``lock()`` (e.g. Django's LocMem, Memcached or
+            RedisCache), so two runs of the same model could overlap. Pass another ``lock`` to the engine, or
+            :func:`no_lock` to run without one on purpose.
+
+    """
     lock = getattr(cache, "lock", None)
-    return lock(key) if callable(lock) else nullcontext()
+    if not callable(lock):
+        backend = type(caches[DEFAULT_CACHE_ALIAS]).__name__
+        raise ImproperlyConfigured(
+            f"The cache backend {backend} has no lock(), so syncs of the same model could run at the same time. "
+            "Pass `lock=` to SyncEngine (e.g. hope_sync.no_lock to run without a lock on purpose)."
+        )
+    context: AbstractContextManager[Any] = lock(key)
+    return context
+
+
+def no_lock(key: str) -> AbstractContextManager[Any]:
+    """Run without a lock. Use it only when runs of the same model can never overlap (e.g. tests)."""
+    return nullcontext()
 
 
 class SyncEngine:
@@ -42,10 +62,13 @@ class SyncEngine:
         client: The remote system.
         store: Last-sync bookkeeping for delta sync. Default: none, so delta sync fetches everything.
         source: Name of the remote system, used in log messages.
-        lock: Factory for the per-model lock held during a run. Default: :func:`cache_lock`.
+        lock: Factory for the per-model lock held during a run. Default: :func:`cache_lock`, which needs a
+            cache backend with ``lock()``; pass :func:`no_lock` to run without a lock on purpose.
         lock_prefix: Prefix of the lock key; the key is ``"<prefix>:<model_name>"``.
         remote_errors: Exceptions the client raises for API failures. They abort the run with ``error_class``.
-        record_errors: Exceptions that fail a single record. See :data:`DEFAULT_RECORD_ERRORS`.
+        record_errors: Exceptions that fail a single record. See :data:`DEFAULT_RECORD_ERRORS`. A
+            :class:`SyncError` (including ``error_class``) raised while processing a record always fails only
+            that record.
         error_class: Raised when a run fails. Must be :class:`SyncError` or a subclass.
 
     """
@@ -68,7 +91,7 @@ class SyncEngine:
         self.lock = lock
         self.lock_prefix = lock_prefix
         self.remote_errors = remote_errors
-        self.record_errors = record_errors
+        self.record_errors: tuple[type[Exception], ...] = (*record_errors, SyncError)
         self.error_class = error_class
 
     def params(self, mapping: SyncMapping[Any], delta: bool = False) -> dict[str, Any]:
