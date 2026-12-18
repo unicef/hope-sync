@@ -1,0 +1,49 @@
+name: Test
+
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    name: Test py${{ matrix.python-version }}/dj${{ matrix.django-version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: [ "3.13", "3.14" ]
+        django-version: [ "5.2", "6.0", "6.1" ]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0  # hatch-vcs needs tags for the version
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+          cache-dependency-glob: "pyproject.toml"
+
+      - name: Install
+        run: |
+          uv sync --group dev
+          uv pip install "django==${{ matrix.django-version }}.*"
+
+      - name: Test
+        run: uv run --no-sync pytest tests --create-db --junit-xml junit.xml
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pytest-results-${{ matrix.python-version }}-${{ matrix.django-version }}
+          path: junit.xml

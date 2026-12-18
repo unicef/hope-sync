@@ -16,7 +16,7 @@ repos:
     rev: "1.6.0"
     hooks:
     -   id: djade
-        args: [--target-version, "5.1"]  # Use current Django version
+        args: [--target-version, "5.2"]  # Oldest supported Django version
 
   - repo: https://github.com/seddonym/import-linter
     rev: v2.5
