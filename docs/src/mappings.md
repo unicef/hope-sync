@@ -23,7 +23,7 @@ countries = SyncMapping(
 | `remote_id` | Remote key holding the id. Default `"id"`. Records without it are skipped. |
 | `fields` | Local field name → spec. |
 | `depends_on` | Mappings that must run first. |
-| hooks | `should_process`, `m2m_hook`, `post_process`, `post_sync`. See below. |
+| hooks | `should_process`, `prepare`, `m2m_hook`, `post_process`, `post_sync`. See below. |
 
 ## Fields
 
@@ -63,6 +63,7 @@ Endpoint(
 | Hook | Signature | Called |
 |---|---|---|
 | `should_process` | `(record, options) -> bool` | Before anything else. False skips the record silently. `options` is what was passed to `run()`. |
+| `prepare` | `(record, defaults) -> defaults` | In the record's transaction, after fields and foreign keys are resolved and just before `update_or_create`. Returns the values to save. Use it for checks that need the current row, e.g. with `select_for_update`. Raising fails (or, with `SkipRecordError`, skips) the record. |
 | `m2m_hook` | `(instance, record)` | After the row and its `ManyToMany` fields are saved, in the same transaction. |
 | `post_process` | `(instance, created)` | Last, in the same transaction. Raise `SkipRecordError` to roll back and skip the record. |
 | `post_sync` | `(stats)` | Once, after a successful run and after deferred links are set. |

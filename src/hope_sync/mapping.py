@@ -11,34 +11,30 @@ Example (illustrative names only)::
         fields={
             **copy_fields("name", "code", "status"),
             "start": Field("start_date", required=True),
-            "office": ForeignKey(Office, source="business_area_code", lookup="code"),
-            "parent": ForeignKey(SELF, source="parent", lookup="hope_id", deferred=True),
-            "countries": ManyToMany(Country, source="countries", item_key="iso_code2",
-                                    lookup="iso_code2", case_insensitive=True),
+            "office": ForeignKey(source="business_area_code", lookup="code"),
+            "parent": ForeignKey(source="parent", lookup="hope_id", deferred=True),
+            "countries": ManyToMany(source="countries", item_key="iso_code2", lookup="iso_code2",
+                                    case_insensitive=True),
         },
     )
+
+The related model of a :class:`ForeignKey` or :class:`ManyToMany` is the one the local model field points at,
+read from Django (``Program._meta.get_field("office").related_model``), including relations to the model itself.
 """
 
 import copy
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Final, Literal
+from typing import Any, Final
 
-from django.apps import apps
 from django.core.exceptions import FieldDoesNotExist
+from django.db import models
 from django.db.models import Model
 
 from .types import Options, Record, Stats
 
-SELF: Final = "self"
-"""Use as ``ForeignKey.model`` for a relation to the mapped model itself (e.g. a tree parent)."""
-
-type ModelRef = type[Model] | str
-"""A model class, an ``"app_label.ModelName"`` string, or :data:`SELF`."""
-
 type Transform = Callable[[Any], Any]
-type OnMissing = Literal["skip", "null", "error"]
 
 
 class _Missing:
@@ -98,33 +94,36 @@ class Field:
 class ForeignKey:
     """A local foreign key resolved from a remote value.
 
+    Resolution rules, the same for regular and deferred keys:
+
+    - a non-empty value that matches no row raises :class:`~hope_sync.ResolutionError`, so the record (or, for a
+      deferred key, the run) fails and the delta checkpoint does not advance;
+    - an empty value (absent key, ``None``, ``""``, or ``transform`` returning ``None``) sets the key to ``None``
+      when the local field is nullable, and raises :class:`~hope_sync.ResolutionError` otherwise.
+
+    To leave records out on purpose, use ``SyncMapping.should_process`` or raise
+    :class:`~hope_sync.SkipRecordError` from a hook.
+
+    The related model is the one the local foreign key (or one-to-one) field points at, including the mapped model
+    itself (e.g. a tree parent).
+
     Attributes:
-        model: The related model (class, ``"app.Model"`` or :data:`SELF`).
         source: Remote key (or dotted path) holding the reference value.
-        lookup: Local field of ``model`` the value is matched against (e.g. ``"hope_id"``, ``"code"``).
-        transform: Applied to the remote value before the lookup; returning ``None`` means "missing".
-        on_missing: What to do when the value is empty or no row matches:
-            ``"skip"`` skips the record (default), ``"null"`` sets the FK to ``None``,
-            ``"error"`` counts the record as failed.
+        lookup: Field of the related model the value is matched against (e.g. ``"hope_id"``, ``"code"``).
+        transform: Applied to the remote value before the lookup; returning ``None`` means "empty".
         required: An absent key is a record error (``KeyError``).
-        case_insensitive: Match with ``__iexact``.
-        deferred: Resolve after all records are saved, in one bulk update. Needed when the related row
-            may arrive later in the same sync, e.g. a parent in a tree. Only ``"skip"`` and ``"null"``
-            are allowed; a skipped link is logged and the record keeps its current value.
-        deferred_errors: Exceptions from the deferred bulk update that are logged instead of raised
-            (e.g. ``mptt.exceptions.InvalidMove``).
+        case_insensitive: Match string values ignoring case.
+        deferred: Resolve after all records are saved, in bulk. Needed when the related row may arrive later
+            in the same sync, e.g. a parent in a tree.
 
     """
 
-    model: ModelRef
     source: str
     lookup: str
     transform: Transform | None = None
-    on_missing: OnMissing = "skip"
     required: bool = False
     case_insensitive: bool = False
     deferred: bool = False
-    deferred_errors: tuple[type[Exception], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,19 +131,21 @@ class ManyToMany:
     """A local many-to-many relation set from a remote list.
 
     If ``source`` is absent from the record the relation is left untouched; an empty list clears it.
-    Values that match no local row are ignored.
+    ``None`` items are ignored. A value that matches no local row, or a non-dict item when ``item_key`` is set,
+    raises :class:`~hope_sync.ResolutionError`, so the record is rolled back and counted as failed.
+
+    The related model is the one the many-to-many relation points at. The relation can be a field of the mapped model,
+    or the reverse of one declared on the other model with ``related_name`` (the mapping uses that name).
 
     Attributes:
-        model: The related model (class or ``"app.Model"``).
         source: Remote key (or dotted path) holding the list.
-        lookup: Local field of ``model`` the values are matched against.
+        lookup: Field of the related model the values are matched against.
         item_key: When the list holds dicts, the key to read from each; non-dict items are ignored.
         transform: Applied to each non-``None`` value before matching.
-        case_insensitive: Compare string values case-insensitively.
+        case_insensitive: Compare string values ignoring case.
 
     """
 
-    model: ModelRef
     source: str
     lookup: str
     item_key: str | None = None
@@ -198,6 +199,9 @@ class SyncMapping[T: Model]:
         remote_id: Remote key holding the record id. Records without it are skipped.
         depends_on: Names of mappings that must be synced first (their rows are referenced here).
         should_process: ``(record, options) -> bool``; falsy skips the record silently.
+        prepare: ``(record, defaults) -> defaults``, called inside the record's transaction just before the
+            upsert, with the resolved field values. Returns the values to save. Use it for checks that need
+            the current row (e.g. ``select_for_update``). May raise to fail or skip the record.
         m2m_hook: ``(instance, record)``, called after the row and its many-to-many fields are saved.
         post_process: ``(instance, created)``, called last for each saved record. May raise to fail it.
         post_sync: ``(stats)``, called once after a successful run, after deferred links are resolved.
@@ -212,6 +216,7 @@ class SyncMapping[T: Model]:
     remote_id: str = "id"
     depends_on: tuple[str, ...] = ()
     should_process: Callable[[Record, Options], bool] | None = None
+    prepare: Callable[[Record, dict[str, Any]], dict[str, Any]] | None = None
     m2m_hook: Callable[[T, Record], None] | None = None
     post_process: Callable[[T, bool], None] | None = None
     post_sync: Callable[[Stats], None] | None = None
@@ -219,9 +224,6 @@ class SyncMapping[T: Model]:
     def __post_init__(self) -> None:
         normalized = {name: Field(spec) if isinstance(spec, str) else spec for name, spec in self.fields.items()}
         object.__setattr__(self, "fields", normalized)
-        for name, spec in normalized.items():
-            if isinstance(spec, ForeignKey) and spec.deferred and spec.on_missing == "error":
-                raise ValueError(f"{self.name}.{name}: a deferred ForeignKey cannot use on_missing='error'")
 
     def _specs[S](self, kind: type[S]) -> Iterator[tuple[str, S]]:
         for name, spec in self.fields.items():
@@ -244,22 +246,30 @@ class SyncMapping[T: Model]:
     def many_to_many(self) -> list[tuple[str, ManyToMany]]:
         return list(self._specs(ManyToMany))
 
-    def related_model(self, ref: ModelRef) -> type[Model]:
-        """Resolve a :data:`ModelRef` used in this mapping to a model class."""
-        if ref == SELF:
-            return self.model
-        if isinstance(ref, str):
-            return apps.get_model(ref)
-        return ref
+    def related_model(self, name: str) -> type[Model]:
+        """Return the model the local relation field ``name`` points at."""
+        related = self.model._meta.get_field(name).related_model
+        if not isinstance(related, type):
+            raise ValueError(f"Invalid mapping '{self.name}': {name} is not a relation")
+        return related
 
     def validate(self) -> None:
-        """Check every local field and lookup named in the mapping exists. Call once apps are ready."""
+        """Check every field named in the mapping exists and has the right kind. Call once apps are ready.
+
+        A :class:`ForeignKey` must map a local foreign key or one-to-one field and a :class:`ManyToMany` a
+        many-to-many relation, forward or reverse (declared on the other model with ``related_name``); their
+        ``lookup`` must be a field of the related model.
+        """
         opts = self.model._meta
         try:
             opts.get_field(self.reference_id)
             for name, spec in self.fields.items():
-                opts.get_field(name)
-                if isinstance(spec, ForeignKey | ManyToMany):
-                    self.related_model(spec.model)._meta.get_field(spec.lookup)
+                local = opts.get_field(name)
+                if isinstance(spec, ForeignKey) and not isinstance(local, models.ForeignKey):
+                    raise ValueError(f"Invalid mapping '{self.name}': {name} is not a foreign key")
+                if isinstance(spec, ManyToMany) and not local.many_to_many:
+                    raise ValueError(f"Invalid mapping '{self.name}': {name} is not a many-to-many field")
+                if isinstance(spec, ForeignKey | ManyToMany) and spec.lookup != "pk":
+                    self.related_model(name)._meta.get_field(spec.lookup)
         except FieldDoesNotExist as e:
             raise ValueError(f"Invalid mapping '{self.name}': {e}") from e

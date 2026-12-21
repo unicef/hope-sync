@@ -19,7 +19,7 @@ The library knows nothing about the models it fills. Every model and field name 
 pip install hope-sync
 ```
 
-Requires Python 3.13+ and Django 5.2+. Adding `hope_sync` to `INSTALLED_APPS` is not needed.
+Requires Python 3.13+ and Django 5.2 or 6.x (tested on 5.2, 6.0 and 6.1). Adding `hope_sync` to `INSTALLED_APPS` is not needed.
 
 ## Quick example
 
@@ -45,19 +45,21 @@ registry.register(SyncMapping(
     fields={
         **copy_fields("name", "status"),
         "start_date": Field(required=True),
-        # remote "business_area_code" matched against Office.code; records with no match are skipped
-        "country_office": ForeignKey(Office, source="business_area_code", lookup="code"),
+        # remote "business_area_code" matched against Office.code; a record with no match fails the run
+        "country_office": ForeignKey(source="business_area_code", lookup="code"),
     },
     should_process=lambda record, options: record["status"] in ("ACTIVE", "DRAFT"),
 ))
 
 engine = SyncEngine(MyClient(), store=MySyncStore(), remote_errors=(MyApiError,))
 stats = engine.run_many(registry.ordered(), delta=True)
-# {"offices": {"errors": [], "add": 3, "upd": 10}, "programs": {...}}
+# {"offices": {"errors": [], "add": 3, "upd": 10, "skip": 0}, "programs": {...}}
 ```
 
 `MyClient` is any object with `get(path, params) -> Iterable[dict]` that follows pagination itself.
-`MySyncStore` remembers when each model was last synced. See the [documentation](https://unicef.github.io/hope-sync/).
+`MySyncStore` remembers when each model was last synced. Runs of the same model are locked through the cache, so
+the default cache backend needs `lock()` (django-redis, python-redis-lock); otherwise pass `lock=`. See the
+[documentation](https://unicef.github.io/hope-sync/).
 
 ## Development
 

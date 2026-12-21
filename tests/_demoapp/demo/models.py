@@ -23,7 +23,7 @@ class Branch(models.Model):
     title = models.CharField(max_length=100)
     short_code = models.CharField(max_length=10, unique=True)
     active = models.BooleanField(default=True)
-    nations = models.ManyToManyField(Nation, blank=True)
+    nations = models.ManyToManyField(Nation, blank=True, related_name="branches")
 
     def __str__(self) -> str:
         return self.title

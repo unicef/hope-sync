@@ -2,7 +2,6 @@ from collections.abc import Iterable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from django.utils import timezone
 
 from .types import Record
 
@@ -26,7 +25,9 @@ class SyncStore(Protocol):
 
     def last_sync(self, model: "type[Model]") -> datetime | None: ...
 
-    def register_sync(self, model: "type[Model]") -> None: ...
+    def register_sync(self, model: "type[Model]", at: datetime) -> None:
+        """Record a successful sync of ``model``; ``at`` is when the run started, before any record was fetched."""
+        ...
 
 
 class NullStore:
@@ -35,7 +36,7 @@ class NullStore:
     def last_sync(self, model: "type[Model]") -> datetime | None:
         return None
 
-    def register_sync(self, model: "type[Model]") -> None:
+    def register_sync(self, model: "type[Model]", at: datetime) -> None:
         return None
 
 
@@ -52,5 +53,5 @@ class InMemoryStore:
     def last_sync(self, model: "type[Model]") -> datetime | None:
         return self.dates.get(self._key(model))
 
-    def register_sync(self, model: "type[Model]") -> None:
-        self.dates[self._key(model)] = timezone.now()
+    def register_sync(self, model: "type[Model]", at: datetime) -> None:
+        self.dates[self._key(model)] = at
