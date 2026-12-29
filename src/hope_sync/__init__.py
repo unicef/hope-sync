@@ -1,7 +1,7 @@
-from .engine import DEFAULT_RECORD_ERRORS, SyncEngine, cache_lock
+from .engine import DEFAULT_RECORD_ERRORS, SyncEngine, cache_lock, no_lock
 from .exceptions import ResolutionError, SkipRecordError, SyncError
 from .logs import format_msg, log_to
-from .mapping import MISSING, SELF, Endpoint, Field, ForeignKey, ManyToMany, SyncMapping, copy_fields, read
+from .mapping import MISSING, Endpoint, Field, ForeignKey, ManyToMany, SyncMapping, copy_fields, read
 from .protocols import Client, InMemoryStore, NullStore, SyncStore
 from .registry import Registry
 from .resolver import Resolver
@@ -11,7 +11,6 @@ from .version import __version__
 __all__ = [
     "DEFAULT_RECORD_ERRORS",
     "MISSING",
-    "SELF",
     "Client",
     "Endpoint",
     "Field",
@@ -36,5 +35,6 @@ __all__ = [
     "format_msg",
     "log_to",
     "new_stats",
+    "no_lock",
     "read",
 ]
